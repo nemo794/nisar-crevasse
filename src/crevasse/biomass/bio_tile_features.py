@@ -74,8 +74,11 @@ DEC = 32                     # decimation for the coarse tile prescan; T/DEC = 1
 SUB = T // DEC
 NESZ_DB = -27.0
 
-AOI_PATH = os.path.join(ROOT, "data", "aois", "new", "thwaites_mosaic_new.vrt")
-CTX_PATH = os.path.join(ROOT, "data", "context_grid_2560m.npz")
+# Overridable so a cluster run need not recreate the old data/biomass/gate/ layout:
+#   CREVASSE_CONTEXT_GRID  continent-wide 2560 m grid (context_grid_2560m.npz, 7.2 MB)
+#   CREVASSE_AOI           AlphaEarth mosaic; optional, absent -> scoring-only table
+AOI_PATH = os.environ.get("CREVASSE_AOI") or os.path.join(ROOT, "data", "aois", "new", "thwaites_mosaic_new.vrt")
+CTX_PATH = os.environ.get("CREVASSE_CONTEXT_GRID") or os.path.join(ROOT, "data", "context_grid_2560m.npz")
 
 
 def _dir_acf(L):

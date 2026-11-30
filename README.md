@@ -279,11 +279,15 @@ retrain-from-scratch path lives outside this repo.
 ### Running it on a SLURM cluster
 
 `scripts/{nisar,biomass}/slurm/` generate the labels/shards for any list of scale sets, train
-one U-Net per set and evaluate. Each directory's `README.md` lists exactly what to change for
-your cluster (partition/account, `--gres`, memory/time, paths). Not yet run on a cluster.
+one U-Net per set and evaluate. **To adapt them to your cluster, edit `scripts/slurm_site.conf` (partition, account, email, per-job
+`-n`/`--mem`/`-t`, paths) and run `scripts/slurm_apply_site.sh`**, which re-stamps the `#SBATCH`
+header of every job. Each sensor's `slurm/README.md` has the run order. Not yet run on a cluster.
 
 ```bash
-SCALES="4 2 1 4,2,1" scripts/biomass/slurm/submit_sweep.sh
+# BIOMASS, from your Earth Engine AOI tiles + a directory of granules:
+#   aoi -> features -> train RF gate -> Frangi soft-label shard per scale -> U-Net per scale
+AOI_DIR=<ee label tiles> GRANULE_BASE=<granules> SCALES="4 2 1 4,2,1" scripts/biomass/slurm/submit_full.sh
+# NISAR (one granule per call):
 GRANULE=<nisar .tif> GID=025_019 SCALES="4 4,2,1" scripts/nisar/slurm/submit_sweep.sh
 ```
 

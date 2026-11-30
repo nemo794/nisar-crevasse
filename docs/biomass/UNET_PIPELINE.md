@@ -236,4 +236,4 @@ crevasse AlphaEarth simply missed, not a model error.
 - `nisar-crevasse-unet/docs/PIPELINE.md` — the fuller walkthrough this document is
   deliberately shorter than; read it for anything about the U-Net architecture, the
   training loop shape. The SLURM jobs are in `scripts/biomass/slurm/` (see its `README.md` for
-what to change per cluster and how to build shards at several `--factors` scale sets).
+the stage order (aoi -> features -> RF gate -> shards -> train) and what to change per cluster and how to build shards at several `--factors` scale sets).

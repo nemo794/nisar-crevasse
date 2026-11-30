@@ -54,7 +54,7 @@ from crevasse.biomass.bio_tile_features import POLS, T, tile_features
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 DEFAULT_BUNDLE = os.path.join(ROOT, "models", "biomass", "gate", f"bio_gate_t{T}.joblib")
 DEFAULT_WEIGHTS = os.path.join(ROOT, "models", "biomass", "gate", "bio_cnn_gate_sarvel")
-CTX_PATH = os.path.join(ROOT, "data", "biomass", "gate", "context_grid_2560m.npz")
+CTX_PATH = os.environ.get("CREVASSE_CONTEXT_GRID") or os.path.join(ROOT, "data", "biomass", "gate", "context_grid_2560m.npz")
 
 NO_THRESH_MSG = (
     "thresh_{m} is required. There is no defensible default for BIOMASS.\n"

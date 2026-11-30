@@ -10,7 +10,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "$HERE/../../.."                       # repo root, so logs/ resolves
-mkdir -p logs
+mkdir -p logs   # -o/-e paths are relative to the submit dir and must exist
 export SCALES="${SCALES:-4 2 1 4,2,1}"
 N=$(wc -w <<<"$SCALES")
 LAST=$((N - 1))

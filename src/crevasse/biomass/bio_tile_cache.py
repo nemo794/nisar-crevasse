@@ -50,7 +50,7 @@ from rasterio.windows import Window
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))), "data", "biomass", "gate")
 POLS = ["HH", "HV", "VH", "VV"]
 T = 512
-CTX_PATH = os.path.join(ROOT, "data", "context_grid_2560m.npz")
+CTX_PATH = os.environ.get("CREVASSE_CONTEXT_GRID") or os.path.join(ROOT, "data", "context_grid_2560m.npz")
 
 
 def granule_chips(job):

@@ -162,6 +162,11 @@ def main():
                           "averaged, e.g. '4' (single scale) or '4,2,1'. The factor slides "
                           "the ridge-WIDTH band (f4=40-200 m, f2=20-100 m, f1=10-50 m at "
                           "5 m native), so each set is a different label, not a refinement.")
+    ap.add_argument("--gate-bundle", default=None,
+                     help="RF gate .joblib to run BEFORE Frangi (P >= 0.65 survives). "
+                          "Default: the shipped models/biomass/gate/bio_gate_t512.joblib. "
+                          "Pass the bundle bio_train_gate.py just wrote to use a gate "
+                          "trained on your own AOIs; the path is recorded in the shard.")
     ap.add_argument("--num-workers", type=int, default=None,
                      help="Frangi is the dominant cost (~12s/gate-passed tile "
                           "single-threaded); defaults to cpu_count()-1.")
@@ -215,7 +220,7 @@ def main():
     # another ~40GB) is even called. That combination OOM-killed a laptop twice. Fix:
     # convert dB->linear per GATE_CHUNK-sized slice, score it, discard it -- peak memory
     # is bounded by chunk size, not N, for this whole step.
-    gate = BiomassGate()
+    gate = BiomassGate(bundle=args.gate_bundle) if args.gate_bundle else BiomassGate()
     GATE_CHUNK = 200
     gate_prob = np.full(len(idx), np.nan, dtype=np.float32)
     for s in range(0, len(idx), GATE_CHUNK):
@@ -271,6 +276,7 @@ def main():
              orient_conc=orient_conc, n_lines=n_lines, aoi_pos=aoi_pos.astype(np.float32),
              granule=gran, pols=np.array(POLS), tile_size=np.int32(T),
              gate_thresh=np.float32(GATE_THRESH), orient_gate=np.float32(ORIENT_GATE),
+             gate_bundle=str(args.gate_bundle or "default"),
              ridge_factors=np.array(factors, dtype=np.int32),
              ridge_bands=np.array(BANDS), speckle_filter=SPECKLE,
              ridge_percentile=np.float32(RIDGE_PCT), response_p99=np.float32(response_p99))

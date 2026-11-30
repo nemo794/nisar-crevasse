@@ -28,11 +28,12 @@ Output names encode the rule, so scale sets cannot collide: labels
 | file | what | resources |
 |---|---|---|
 | `setup_env.slurm` | conda env + `pip install -e .`, once per machine | CPU |
-| `build_labels.slurm` | per scale set (job array): label generation -> `build_shard` -> `check_labels` | CPU, 16c / 64G |
+| `build_labels.slurm` | per scale set (job array): label generation -> `build_shard` -> `check_labels` | CPU |
+| `check_shard.slurm` | acceptance test on a shard, holding a GPU (partition/driver/torch check) | 1 GPU |
 | `train.slurm` | train + val-control eval + figures for one shard | 1 GPU |
 | `eval.slurm` | score any checkpoint on any shard | 1 GPU |
 | `submit_sweep.sh` | chains build_labels[i] -> train[i] with `afterok` | - |
-| `common.sh` | sourced by all of the above | - |
+| `common.sh` | sourced by all of the above (env, paths, GPU check, failure reporting) | - |
 
 ## Quick start
 
@@ -49,44 +50,72 @@ GRANULE=$G MAX_TILES=20 SCALES="4" sbatch --array=0 scripts/nisar/slurm/build_la
 GRANULE=$G GID=025_019 SCALES="4 4,2,1 4,2" scripts/nisar/slurm/submit_sweep.sh
 
 # evaluate on the second acquisition (never trained on)
-CKPT=models/runs/nisar_unet_025_019_f4/unet_best.safetensors \
+CKPT=models/runs/nisar_unet_025_019_f4/unet_best \
 SHARD=data/train_025_091_f4.npz SUBSET=all sbatch scripts/nisar/slurm/eval.slurm
 ```
 
 ## What you must modify for your cluster
 
-**1. Scheduler options (partition, account).** Not in the `#SBATCH` headers. Set them in the
-submitting shell: `export SBATCH_PARTITION=gpu SBATCH_ACCOUNT=myproject` (or `sbatch -p -A`).
-`site.env` cannot do this; it is sourced inside the job.
+**Edit one file: `scripts/slurm_site.conf`, then run `scripts/slurm_apply_site.sh`.**
 
-**2. The `--gres` line.** `train.slurm`/`eval.slurm` request `#SBATCH --gres=gpu:1`. Edit it if
-your site needs a GPU type or `--gpus=1`.
+```bash
+$EDITOR scripts/slurm_site.conf        # partition, account, email, per-job -n / --mem / -t
+scripts/slurm_apply_site.sh            # re-stamps the #SBATCH header of EVERY *.slurm (both sensors)
+scripts/slurm_apply_site.sh --check    # change nothing; exit 1 if a job is out of date
+```
 
-**3. Resource limits**, in the `#SBATCH` headers if your partition is smaller:
+`#SBATCH` lines are read by `sbatch` as plain text before any shell runs, so they cannot use
+variables. That is why the headers are *generated* into each job, between the `# >>> SBATCH` and
+`# <<< SBATCH` markers, instead of being edited by hand. Edit the conf, not the job files; the
+script is idempotent and touches nothing outside those markers. Commit the result.
 
-| file | `--cpus-per-task` | `--mem` | `--time` | notes |
-|---|---|---|---|---|
-| `build_labels.slurm` | 16 | 64G | 24:00:00 | full-granule label run is CPU-bound and scales with tiles x factors; a granule has ~15,750 candidate tiles, ~9,300 with data. Estimate, not measured |
-| `train.slurm` | 8 | 64G | 12:00:00 | |
-| `eval.slurm` | 4 | 48G | 02:00:00 | |
-| `setup_env.slurm` | 4 | 16G | 01:00:00 | |
+What the conf holds:
 
-**4. Paths, via environment variables** (`slurm/site.env` is sourced automatically, or export
-before `sbatch`):
+| setting | stamped as | notes |
+|---|---|---|
+| `PARTITION_CPU` / `PARTITION_GPU` | `-p` | CPU-only jobs vs `train`/`eval`. GPU jobs also get `-G 1` |
+| `ACCOUNT` | `--account=` | empty = line omitted |
+| `MAIL_USER` / `MAIL_TYPE` | `--mail-user=` / `--mail-type=` | empty `MAIL_USER` = no mail lines |
+| `NODES`, `NTASKS_PER_CORE` | `-N`, `--ntasks-per-core=` | |
+| one `job` row per job | `-J -o -e -n --mem -t` | `-n` is also the worker count Python uses (`$NCPU`) |
+
+Logs go to `logs/<name>.o<jobid>` and `.e<jobid>` (arrays: `%A_%a`), relative to where you
+`sbatch`, so **submit from the repo root** and make sure `logs/` exists (the `submit_*.sh`
+scripts create it).
+
+**Per-job limits.** Each job has its own row in `slurm_site.conf` (`-n`, `--mem`, `-t`, partition class).
+GPU jobs mirror your old jobs (`-n 32`, `128G`; `train` 48h, `eval` 1h, `check_shard` 30 min, `setup_env`
+1h). `build_labels` is CPU-only with no old equivalent: its values are estimates, not measurements. A
+row can override account, mail, partition or GPU count (see the comments in the conf).
+
+**`-n` means tasks.** Matching your other jobs, the header uses `-n`. Our jobs launch one
+Python process that spawns its own worker pool, sized from `$NCPU` (= `$SLURM_NTASKS`). If your
+site wants `--cpus-per-task` for a single multi-threaded process, change the `echo "#SBATCH -n"`
+line in `slurm_apply_site.sh` (one place) and re-stamp.
+
+**Paths and the conda env** are not in the headers. Set them in the conf (uncomment the lines at
+the bottom of `slurm_site.conf`) or export them before `sbatch`; a value exported in your shell
+wins over the conf. The variables are `CREVASSE_ENV`, `CONDA_SH`, `DATA_DIR`, `GRANULE_BASE`,
+`MODEL_DIR`, `CREVASSE_CONTEXT_GRID`, `AOI_DIR`; per-run knobs are `SCALES`, `GRANULE`, `GID`, `MAX_TILES`, `OVERWRITE=1`.
+
+**`--gres`:** GPU jobs are stamped `-G 1`, as in your other jobs; a site that needs a GPU type
+changes that one `echo "#SBATCH -G 1"` line in `slurm_apply_site.sh`.
+
+## Variables the jobs read
+
+Set in `slurm_site.conf` (uncomment) or export before `sbatch`; an exported value wins.
 
 | variable | default | meaning |
 |---|---|---|
 | `GRANULE` | **required** for labels | the GSLC `frequencyA` HH amplitude `.tif`, filename kept as-is (the granule id is parsed from it) |
-| `GID` | **required** for `train`/`submit_sweep` with `SCALES` | granule id, e.g. `025_019`, to find the shard `build_labels` wrote |
-| `CREVASSE_ENV` | `crevasse` | conda env |
-| `CONDA_SH` | auto | path to `conda.sh` |
-| `DATA_DIR` | `<repo>/data` | labels and shards |
-| `GATE_MODEL` | `models/nisar/gate/gate_5m_freqA_2gran.joblib` | RF gate (P >= 0.65 before Frangi). 512 px tiles only |
-| `MODEL_DIR` | `<repo>/models/runs` | checkpoints |
-| `CONTEXT_NPZ` | unset | if set, `train.slurm` uses the grounded-ice block split (`--split-mode blocks --block-tiles 3 --split-buffer-tiles 1 --min-grounded 0.5`); otherwise `SPLIT_MODE` (default `spatial`), which is the split known to put ~69% of validation on floating ice |
+| `GID` | **required** for `train` / `submit_sweep` with `SCALES` | granule id, e.g. `025_019`, to find the shard `build_labels` wrote |
+| `GATE_MODEL` | `models/nisar/gate/gate_5m_freqA_2gran.joblib` | RF gate (P >= 0.65 before Frangi); 512 px tiles only |
+| `CONTEXT_NPZ` | unset | if set, `train` uses the grounded-ice block split (`--split-mode blocks --block-tiles 3 --split-buffer-tiles 1 --min-grounded 0.5`); otherwise `SPLIT_MODE` (default `spatial`), the older band split that put ~69% of validation on floating ice |
+| `DATA_DIR`, `MODEL_DIR` | `<repo>/data`, `<repo>/models/runs` | labels, shards / checkpoints |
+| `CREVASSE_ENV`, `CONDA_SH` | `crevasse`, auto | conda env; path to `conda.sh` |
 
-**5. Per-submission knobs:** `SCALES`, `MAX_TILES`, `OVERWRITE=1`, `EPOCHS` (50), `BATCH` (8),
-`SPLIT_MODE`, `SHARD`/`SHARDS`, `OUT_DIR`, `TRAIN_ARGS`.
+Per-run knobs: `SCALES`, `MAX_TILES`, `OVERWRITE=1`, `EPOCHS` (50), `BATCH` (8), `SPLIT_MODE`,
+`SHARD`/`SHARDS`, `OUT_DIR`, `TRAIN_ARGS`.
 
 ## Inputs you must already have
 
@@ -94,6 +123,22 @@ before `sbatch`):
 - for the grounded split: the per-granule context sidecar `context_<granule>_t512.npz`
   (`docs/nisar/UNET_PIPELINE.md`, stage 6b), required by `--context-npz`;
 - the RF gate bundle shipped in `models/nisar/gate/`.
+
+## What each job tells you
+
+Every job prints, to `logs/<name>.o<jobid>` (and the failure block also to `.e`):
+
+- **Start:** the job name, host, job id (and array task).
+- **Each step:** a `=== step [time]` banner, so a failure names which step died.
+- **On success:** `=== <job> OK`, the elapsed time and a `NEXT:` block with the command to run next
+  (with the shard/checkpoint path already filled in).
+- **On failure:** a block ending the log, with the exit code, elapsed time, the **step** and the exact
+  **command and line** that failed, a decoded **why** (out-of-memory for 137, the time limit for 143,
+  no GPU for 3, a missing input or an existing output for 2), requested-vs-used memory from `sacct`
+  when available, which **next step was not run**, and how to retry.
+
+A job counts as OK only if it reaches its last line (`job_end`), so an input guard that aborts early
+can never print a success banner. This is in `scripts/slurm_lib.sh`, shared by both sensors.
 
 ## Things to know
 
