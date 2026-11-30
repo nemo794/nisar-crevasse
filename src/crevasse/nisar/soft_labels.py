@@ -1,5 +1,10 @@
 """Soft (continuous) crevasse pseudo-label target. Production home of the formulation.
 
+Used by `crevasse.nisar.build_crevasse_labels` (the NISAR label generator). Nothing on the
+inference path imports it, so do not delete it as dead code: it IS the label definition.
+BIOMASS does not use HI/LO/RECT_T; it normalizes by its own provisional `response_p99`
+(see crevasse.biomass.bio_build_shard_frangi), but shares this file's scale idea.
+
     target = clip((frangi_response - LO)/(HI - LO), 0, 1) * rect(orient_agree, t)
              \-------------- "soft B", the localizer --------/   \- the discriminator -/
 

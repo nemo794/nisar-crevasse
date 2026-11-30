@@ -99,7 +99,7 @@ def db_to_lin(db):
     return 10 ** (np.asarray(db, dtype=np.float64) / 10.0)
 
 
-def frangi_soft_response(hh_lin, hv_lin):
+def frangi_soft_response(hh_lin, hv_lin, factors=FACTORS):
     """avg(Frangi(HH), Frangi(HV)), averaged again over FACTORS, component-cleaned,
     orientation-gated.
 
@@ -114,7 +114,7 @@ def frangi_soft_response(hh_lin, hv_lin):
     it belongs to a component that actually passed the elongation/size test.
     """
     per_factor = []
-    for fac in FACTORS:
+    for fac in factors:
         sub = []
         for band_img in (hh_lin, hv_lin):
             det = make_detector(SPECKLE, dict(DETECTOR_PARAMS, ridge_downscale_factor=fac))
@@ -141,8 +141,8 @@ def _frangi_worker(pair):
     uses -- see biomass/lessons/ for the standing macOS trap where a top-level (unguarded)
     Pool call recurses and hangs forever.
     """
-    hh, hv = pair
-    return frangi_soft_response(hh, hv)
+    hh, hv, factors = pair
+    return frangi_soft_response(hh, hv, factors)
 
 
 def main():
@@ -157,11 +157,24 @@ def main():
                           "correctness check before the real run. Omit for every "
                           "candidate tile in --features.")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--factors", default=",".join(map(str, FACTORS)),
+                     help="comma-separated ridge_downscale_factors whose responses are "
+                          "averaged, e.g. '4' (single scale) or '4,2,1'. The factor slides "
+                          "the ridge-WIDTH band (f4=40-200 m, f2=20-100 m, f1=10-50 m at "
+                          "5 m native), so each set is a different label, not a refinement.")
     ap.add_argument("--num-workers", type=int, default=None,
                      help="Frangi is the dominant cost (~12s/gate-passed tile "
                           "single-threaded); defaults to cpu_count()-1.")
     args = ap.parse_args()
     num_workers = args.num_workers or max(1, cpu_count() - 1)
+    try:
+        factors = tuple(sorted({int(f) for f in args.factors.split(",") if f.strip()},
+                               reverse=True))
+    except ValueError:
+        ap.error(f"--factors must be comma-separated integers, got {args.factors!r}")
+    if not factors or min(factors) < 1:
+        ap.error("--factors needs at least one integer >= 1")
+    print(f"ridge_downscale_factors: {factors}")
 
     d = np.load(args.features, allow_pickle=True)
     keep = np.isfinite(d["X"]).all(axis=1)   # every scanned tile, NOT just aoi_inbox --
@@ -222,9 +235,9 @@ def main():
 
     pass_idx = np.flatnonzero(passed)
     pairs = [(db_to_lin(images[i, 0].astype(np.float32)),
-              db_to_lin(images[i, 1].astype(np.float32))) for i in pass_idx]
+              db_to_lin(images[i, 1].astype(np.float32)), factors) for i in pass_idx]
     print(f"Frangi: {len(pairs)} gate-passed tiles, {num_workers} workers "
-          f"(~12s/tile single-threaded -> ~{len(pairs) * 12 / max(num_workers, 1) / 60:.0f} "
+          f"(~12s/tile single-threaded at 3 factors -> ~{len(pairs) * 12 * len(factors) / 3 / max(num_workers, 1) / 60:.0f} "
           f"min estimated)", flush=True)
     with Pool(num_workers) as pool:
         for j, (i, (resp, stats)) in enumerate(zip(pass_idx, pool.imap(_frangi_worker, pairs))):
@@ -258,7 +271,7 @@ def main():
              orient_conc=orient_conc, n_lines=n_lines, aoi_pos=aoi_pos.astype(np.float32),
              granule=gran, pols=np.array(POLS), tile_size=np.int32(T),
              gate_thresh=np.float32(GATE_THRESH), orient_gate=np.float32(ORIENT_GATE),
-             ridge_factors=np.array(FACTORS, dtype=np.int32),
+             ridge_factors=np.array(factors, dtype=np.int32),
              ridge_bands=np.array(BANDS), speckle_filter=SPECKLE,
              ridge_percentile=np.float32(RIDGE_PCT), response_p99=np.float32(response_p99))
     print(f"wrote {args.out}  ({os.path.getsize(args.out) / 1e6:.0f} MB)")

@@ -17,6 +17,6 @@ came from — only relocated and, where two files would have collided on name, r
 GBs and were too heavy to distribute. See the top-level [`README.md`](../../README.md)'s
 "Building the training data from raw input swaths" for the exact pipeline
 (`build_aoi_tile_labels.py` → `train_gate_classifier.py` → `build_shard.py` →
-`train_unet_supervised.py`) and the external inputs it needs (an AlphaEarth export, and a
-pseudo-label generator that lives outside this merge). `DATA.md` below still documents
+`train_unet_supervised.py`) and the external inputs it needs (an AlphaEarth export; the
+pseudo-label generator, `build_crevasse_labels.py`, is in this repo). `DATA.md` below still documents
 the granule/label provenance and format in full, just not as a "what ships" list anymore.

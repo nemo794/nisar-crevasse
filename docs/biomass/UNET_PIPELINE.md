@@ -10,7 +10,7 @@ NISAR's U-Net is trained on a **manufactured** pixel target: nobody has hand-ann
 crevasses, so a Frangi ridge filter on despeckled amplitude stands in for ground truth,
 gated by an orientation-agreement rectifier to cancel a documented inversion (empty tiles
 otherwise get *more* response than real fields). That whole apparatus —
-`soft_labels.py`'s `HI`/`LO`/`RECT_T` constants, the `SCALE_FACTORS` multiscale band,
+`src/crevasse/nisar/soft_labels.py`'s `HI`/`LO`/`RECT_T` constants, the `SCALE_FACTORS` multiscale band,
 the orientation structure-tensor gate — exists because there is no real label.
 
 BIOMASS does not have that problem. The AlphaEarth mosaic
@@ -235,4 +235,5 @@ crevasse AlphaEarth simply missed, not a model error.
   in code, with its measured numbers.
 - `nisar-crevasse-unet/docs/PIPELINE.md` — the fuller walkthrough this document is
   deliberately shorter than; read it for anything about the U-Net architecture, the
-  training loop shape, or the SLURM job mechanics that transferred unchanged.
+  training loop shape. The SLURM jobs are in `scripts/biomass/slurm/` (see its `README.md` for
+what to change per cluster and how to build shards at several `--factors` scale sets).
