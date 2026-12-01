@@ -282,7 +282,7 @@ retrain-from-scratch path lives outside this repo.
 ### Running it on a SLURM cluster
 
 `scripts/{nisar,biomass}/slurm/` generate the labels/shards for any list of scale sets, train
-one U-Net per set and evaluate. **To adapt them to your cluster, edit `scripts/slurm_site.conf` (partition, account, email, per-job
+one U-Net per set and evaluate. **To adapt them to your cluster, edit `scripts/slurm_site.conf` (a filled-in sample is `scripts/slurm_site.conf.example`; partition, account, email, per-job
 `-n`/`--mem`/`-t`, paths) and run `scripts/slurm_apply_site.sh`**, which re-stamps the `#SBATCH`
 header of every job. Each sensor's `slurm/README.md` has the run order. The submit scripts chain the jobs with
 dependencies and write ONE merged log, `$OUTPUT_DIR/logs/<RUN_ID>/run.log`, to send back if

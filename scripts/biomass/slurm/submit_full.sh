@@ -5,7 +5,7 @@
 #   SCALES="4 4,2,1" scripts/biomass/slurm/submit_full.sh
 #   DRY_RUN=1 scripts/biomass/slurm/submit_full.sh             # print every sbatch, submit nothing
 #
-#   aoi -> features -> gate (train RF) -> build_shard[scale i] -> train[scale i] -> collect -> run.log
+#   [context_grid ->] aoi -> features -> gate (train RF) -> build_shard[scale i] -> train[scale i] -> collect -> run.log
 #
 # Inputs/outputs come from scripts/slurm_site.conf (GRANULE_BASE, AOI_DIR [default: the repo's
 # aoi/thwaites], OUTPUT_DIR). Each job waits for the one before it (afterok); if one fails, every
@@ -31,6 +31,13 @@ stage() {  # stage <label> <skipvar> <script>
   if [ "${!skip:-0}" = 1 ]; then echo "  $label: skipped ($skip=1)"; return; fi
   submit_job "$label" "$HERE/$script" "${prev:+afterok:$prev}"; prev="$JID"
 }
+# Context grid: regenerated first when ITSLIVE=<ITS_LIVE .tif> is given and the grid is missing
+# (or REGEN_CONTEXT=1); otherwise the existing grid at $CREVASSE_CONTEXT_GRID is used as is.
+if [ -n "${ITSLIVE:-}" ] && { [ ! -e "${CREVASSE_CONTEXT_GRID:-$REPO/data/context_grid_2560m.npz}" ] || [ "${REGEN_CONTEXT:-0}" = 1 ]; }; then
+  export OVERWRITE=1   # only this job sees it matter: aoi/gate refuse to overwrite otherwise
+  stage context_grid SKIP_CONTEXT ../../common/slurm/context_grid.slurm
+  unset OVERWRITE
+else echo "  context_grid: not regenerated (set ITSLIVE=<file> to build it if missing, REGEN_CONTEXT=1 to force)"; fi
 stage aoi      SKIP_AOI      aoi.slurm
 stage features SKIP_FEATURES features.slurm
 stage gate     SKIP_GATE     gate.slurm

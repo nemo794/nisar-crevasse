@@ -16,6 +16,7 @@ Writes data/_context_masks_<granule>_t<tile>.npz with, on the tile grid:
     vel_max       : max ITS_LIVE surface speed, m/yr
 """
 import argparse
+import os
 from pathlib import Path
 
 import numpy as np
@@ -27,8 +28,11 @@ from rasterio.vrt import WarpedVRT
 import crevasse.nisar.gate_common as E
 from crevasse.nisar.gate_common import find_granule
 
-BEDMAP = E.ROOT / "data" / "aois" / "bedmap3_mask.tif"
-VEL = E.ROOT / "data" / "aois" / "ITS_LIVE_velocity_120m_RGI04A_0000_V02.1_v.tif"
+# Overridable (CREVASSE_BEDMAP / CREVASSE_ITSLIVE) so a cluster job can point at its own copies;
+# the Bedmap3 mask also ships in the repo (models/bedmap3_mask.tif), ITS_LIVE (7.5 GB) does not.
+BEDMAP = Path(os.environ.get("CREVASSE_BEDMAP", E.ROOT / "data" / "aois" / "bedmap3_mask.tif"))
+VEL = Path(os.environ.get("CREVASSE_ITSLIVE", E.ROOT / "data" / "aois" /
+                          "ITS_LIVE_velocity_120m_RGI04A_0000_V02.1_v.tif"))
 GROUNDED = 1
 # Bedmap3 nodata (-9999) is filled to 0, which is open ocean / sea ice.
 BEDMAP_CLASSES = {0: "ocean", 1: "grounded", 2: "transient_shelf",
