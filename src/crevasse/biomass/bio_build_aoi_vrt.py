@@ -87,13 +87,22 @@ def build(aoi_dir, out):
                 "    </SimpleSource>"]
     xml += ["  </VRTRasterBand>", "</VRTDataset>", ""]
     os.makedirs(base, exist_ok=True)
-    with open(out, "w") as f:
+    # Write to a temp name, validate by reading it, and only then move it into place: a failed
+    # validation must not leave a broken $out behind (aoi.slurm refuses to overwrite an existing one).
+    tmp = out + ".partial"
+    with open(tmp, "w") as f:
         f.write("\n".join(xml))
 
-    with rasterio.open(out) as v:
-        npos = int((v.read(1, window=Window(0, 0, min(w, 4096), min(h, 4096))) == 1).sum())
-        print(f"wrote {out}: {len(infos)} tiles, {w} x {h} px, bounds {tuple(round(b) for b in v.bounds)}")
-        print(f"  crevasse pixels in the first 4096x4096 corner: {npos}")
+    try:
+        with rasterio.open(tmp) as v:
+            npos = int((v.read(1, window=Window(0, 0, min(w, 4096), min(h, 4096))) == 1).sum())
+            bounds = tuple(round(b) for b in v.bounds)
+    except Exception:
+        os.remove(tmp)
+        raise
+    os.replace(tmp, out)
+    print(f"wrote {out}: {len(infos)} tiles, {w} x {h} px, bounds {bounds}")
+    print(f"  crevasse pixels in the first 4096x4096 corner: {npos}")
     return out
 
 
