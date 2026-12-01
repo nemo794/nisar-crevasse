@@ -63,4 +63,4 @@ GRANULE_BASE=/scratch/$USER/biomass_granules   # INPUT  BIOMASS granule dirs (de
 OUTPUT_DIR=/scratch/$USER/crevasse_run1                  # OUTPUT everything generated (default <repo>/output)
 CREVASSE_CONTEXT_GRID=/scratch/$USER/context_grid_2560m.npz   # INPUT 7.2 MB continent grid (default <repo>/data/...)
 CUDA_MODULE="cuda12.6/toolkit/12.6.3"   # `module load` this before conda (GPU nodes); empty = skip
-CUDA_WHEEL=cu126                         # torch wheel index setup_env installs from
+CUDA_WHEEL=cu124   # torch 2.5.1 (pinned) is on the cu124 index, not cu126

@@ -22,7 +22,7 @@
 #   REPLACE=1 sbatch scripts/nisar/slurm/setup_env.slurm             # rebuild (renames the old one aside)
 #   ENV_NAME=crevasse2 CUDA_WHEEL=cu124 sbatch scripts/nisar/slurm/setup_env.slurm
 #
-# Settings (slurm_site.conf or your shell): CREVASSE_ENV (or ENV_NAME), CUDA_WHEEL [cu126],
+# Settings (slurm_site.conf or your shell): CREVASSE_ENV (or ENV_NAME), CUDA_WHEEL [cu124],
 # CUDA_MODULE [cuda12.6/toolkit/12.6.3], CONDA_ACTIVATE [path to your miniconda bin/activate].
 ENV_NAME="${ENV_NAME:-${CREVASSE_ENV:-crevasse}}"
 REPLACE="${REPLACE:-0}"
@@ -35,7 +35,7 @@ done
 REPO="$(cd "$JOBS_DIR/../../.." && pwd)"
 source "$REPO/scripts/slurm_lib.sh"      # not common.sh: that one activates the env we are about to build
 [ -f "$REPO/scripts/slurm_site.conf" ] && eval "$(grep -v '^job ' "$REPO/scripts/slurm_site.conf")"
-CUDA_WHEEL="${CUDA_WHEEL:-cu126}"
+CUDA_WHEEL="${CUDA_WHEEL:-cu124}"
 job_begin crevasse_setup "sbatch scripts/nisar/slurm/check_shard.slurm      # SHARD=<a shard>  -- verifies the env on a GPU before long jobs
 (every job takes CREVASSE_ENV, so: CREVASSE_ENV=$ENV_NAME sbatch ...)"
 
@@ -103,7 +103,14 @@ stage "4/5  pip: torch from the CUDA index, then the rest from PyPI"
 # torch NOT from conda (two torch trees in one site-packages import fine and die on the first
 # optimizer); rasterio NOT from conda either (conda-forge's libgdal.so.38 needs GCC_12.0.0 symbols
 # this cluster's /lib64 does not export). torch is pinned to 2.5.1 for a segfault on newer builds.
-pip install --no-cache-dir "torch==2.5.1" --index-url "https://download.pytorch.org/whl/$CUDA_WHEEL"
+# TORCH_SPEC is overridable. 2.5.1 only exists on the cu118/cu121/cu124 indexes; cu126 and newer start
+# at 2.6.0. A cu124 wheel bundles its own CUDA runtime, so it runs fine under a CUDA 12.6 module.
+TORCH_SPEC="${TORCH_SPEC:-torch==2.5.1}"
+pip install --no-cache-dir "$TORCH_SPEC" --index-url "https://download.pytorch.org/whl/$CUDA_WHEEL" || {
+  echo "ABORT: $TORCH_SPEC is not available on the $CUDA_WHEEL index (see the version list just above)." >&2
+  echo "  keep the pinned 2.5.1:   CUDA_WHEEL=cu124 REPLACE=1 sbatch ...setup_env.slurm" >&2
+  echo "  or use a newer torch:    TORCH_SPEC=torch==2.6.0 REPLACE=1 sbatch ...setup_env.slurm   (old pin was for a segfault)" >&2
+  exit 1; }
 pip install --no-cache-dir --only-binary rasterio "albumentations>=2.0" rasterio safetensors
 pip install --no-cache-dir -e "$REPO"
 
