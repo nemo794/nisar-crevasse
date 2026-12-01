@@ -19,7 +19,7 @@
 #   AOI_DIR=/path/to/earth_engine_export sbatch aoi.slurm      # or your own
 #
 # Output: $CREVASSE_AOI (default $OUTPUT_DIR/data/aoi_mosaic.vrt), a small XML file pointing at the
-# tiles in AOI_DIR -- keep AOI_DIR where it is, the VRT references it by relative path.
+# tiles in AOI_DIR -- keep AOI_DIR where it is, the VRT references the tiles by absolute path.
 #
 # Refuses (does not warn) on anything off the BIOMASS grid: not EPSG:3031, not 5 m square
 # pixels, not one Byte band, tiles on different pixel lattices, or values other than 0/1.

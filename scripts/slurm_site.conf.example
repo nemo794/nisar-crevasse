@@ -12,7 +12,7 @@
 # Anything still spelled YOUR_* is a placeholder you must replace; the apply script warns.
 
 # ---- cluster / account (stamped into every job) ------------------------------------------
-PARTITION_CPU=cpu_short         # -p for CPU-only jobs -- CHECK this name on your cluster (sinfo)
+PARTITION_CPU=YOUR_CPU_PARTITION # -p for CPU-only jobs -- CHECK this name on your cluster (sinfo)
 PARTITION_GPU=gpu            # -p for GPU jobs (train, eval); these also get -G 1
 ACCOUNT=my_project_acct        # --account=   (leave empty to omit the line)
 MAIL_USER=jane.doe@example.org        # --mail-user= (leave empty to omit mail lines)

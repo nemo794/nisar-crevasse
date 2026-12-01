@@ -76,9 +76,11 @@ def build(aoi_dir, out):
            '  <VRTRasterBand dataType="Byte" band="1">']
     for p, x, y, tw, th in infos:
         xo, yo = int(round((x - x0) / PX_M)), int(round((y0 - y) / PX_M))
-        rel = os.path.relpath(os.path.abspath(p), base)
+        # ABSOLUTE source paths: a relative one breaks when the output dir is reached through a
+        # symlink (e.g. /scratch -> /gpfs/scratch), because ".." is resolved from the real location.
+        src = os.path.realpath(p)
         xml += ["    <SimpleSource>",
-                f'      <SourceFilename relativeToVRT="1">{escape(rel)}</SourceFilename>',
+                f'      <SourceFilename relativeToVRT="0">{escape(src)}</SourceFilename>',
                 "      <SourceBand>1</SourceBand>",
                 f'      <SrcRect xOff="0" yOff="0" xSize="{tw}" ySize="{th}" />',
                 f'      <DstRect xOff="{xo}" yOff="{yo}" xSize="{tw}" ySize="{th}" />',

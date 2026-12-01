@@ -65,7 +65,7 @@ submit_end() {
   local ids; ids="$(IFS=:; echo "${SL_JOB_IDS[*]}")"
   local args=(--parsable -o "$RUN_LOGDIR/collect.%j.out" -e "$RUN_LOGDIR/collect.%j.out" "--export=ALL,RUN_ID=$RUN_ID,RUN_LOGDIR=$RUN_LOGDIR,REPO=$REPO,OUTPUT_DIR=$OUTPUT_DIR")
   [ -n "$ids" ] && args+=(--dependency="afterany:$ids")
-  if [ "$SL_DRY" = 1 ]; then echo "  [dry-run] sbatch ${args[*]} collect.slurm"; return; fi
+  if [ "$SL_DRY" = 1 ]; then echo "  [dry-run] sbatch ${args[*]} $_SL_HERE/common/slurm/collect.slurm"; return; fi
   local c; c="$(sbatch "${args[@]}" "$_SL_HERE/common/slurm/collect.slurm")" || { echo "WARNING: could not queue the log collector; per-job logs are in $RUN_LOGDIR" >&2; return 0; }
   c="${c%%;*}"; printf '%s\t%s\t%s\t%s\n' collect "$c" "afterany" "-" >> "$RUN_LOGDIR/manifest.tsv"
   printf '  %-22s %s   (after ALL jobs, whether they pass or fail)\n' "collect -> run.log" "$c"
