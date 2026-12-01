@@ -195,6 +195,9 @@ models/
   biomass/
     gate/       bio_gate_t512.joblib, bio_cnn_gate_sarvel.{safetensors,json}
     unet/       bio_unet_4ch_frangi_aux_nw0p02/unet_best.{safetensors,json}
+aoi/
+  thwaites/    the default AlphaEarth/Earth Engine label tiles (4 GeoTIFFs, ~64 MB, EPSG:3031 5 m Byte,
+                1 = crevasse). Used by scripts/biomass/slurm/aoi.slurm when AOI_DIR is not set
 docs/
   nisar/        every doc from nisar-crevasse-gate (CONTRIBUTING/DATA/METHOD/LIMITATIONS/
                 RESULTS), nisar-crevasse-unet (UNET_PIPELINE.md), and
@@ -281,12 +284,16 @@ retrain-from-scratch path lives outside this repo.
 `scripts/{nisar,biomass}/slurm/` generate the labels/shards for any list of scale sets, train
 one U-Net per set and evaluate. **To adapt them to your cluster, edit `scripts/slurm_site.conf` (partition, account, email, per-job
 `-n`/`--mem`/`-t`, paths) and run `scripts/slurm_apply_site.sh`**, which re-stamps the `#SBATCH`
-header of every job. Each sensor's `slurm/README.md` has the run order. Not yet run on a cluster.
+header of every job. Each sensor's `slurm/README.md` has the run order. The submit scripts chain the jobs with
+dependencies and write ONE merged log, `$OUTPUT_DIR/logs/<RUN_ID>/run.log`, to send back if
+anything fails (`DRY_RUN=1` previews). Not yet run on a cluster.
 
 ```bash
 # BIOMASS, from your Earth Engine AOI tiles + a directory of granules:
 #   aoi -> features -> train RF gate -> Frangi soft-label shard per scale -> U-Net per scale
-AOI_DIR=<ee label tiles> GRANULE_BASE=<granules> SCALES="4 2 1 4,2,1" scripts/biomass/slurm/submit_full.sh
+# AOI_DIR unset -> the AOI shipped in the repo (aoi/thwaites); OUTPUT_DIR unset -> <repo>/output
+GRANULE_BASE=<granules> [AOI_DIR=<your ee label tiles>] [OUTPUT_DIR=<dir>] \
+  SCALES="4 2 1 4,2,1" scripts/biomass/slurm/submit_full.sh
 # NISAR (one granule per call):
 GRANULE=<nisar .tif> GID=025_019 SCALES="4 4,2,1" scripts/nisar/slurm/submit_sweep.sh
 ```

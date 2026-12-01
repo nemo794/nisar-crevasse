@@ -5,10 +5,9 @@
 #
 #   CREVASSE_ENV   conda env name                          [crevasse]
 #   CONDA_SH       path to conda.sh if `conda` is not on PATH   [auto]
-#   DATA_DIR       features npz, shards, granule dirs live under here  [$REPO/data]
+#   OUTPUT_DIR     everything generated goes under here  [$REPO/output]
 #   GRANULE        NISAR GSLC frequencyA HH amplitude .tif     [required for label jobs]
 #   GATE_MODEL     RF gate bundle                              [models/nisar/gate/gate_5m_freqA_2gran.joblib]
-#   MODEL_DIR      checkpoints are written under here          [$REPO/models/runs]
 #   REQUIRE_GPU    1 = abort if CUDA is missing (train/eval)   [set per job]
 
 set -euo pipefail
@@ -24,9 +23,15 @@ NCPU="${SLURM_NTASKS:-${SLURM_CPUS_PER_TASK:-4}}"
 
 
 CREVASSE_ENV="${CREVASSE_ENV:-crevasse}"
-DATA_DIR="${DATA_DIR:-$REPO/data}"
+# ---- directories ---------------------------------------------------------------------------
+# INPUT   GRANULE (a NISAR .tif, set per job); the RF gate bundle (GATE_MODEL) ships in models/.
+# OUTPUT  OUTPUT_DIR (default <repo>/output): $OUTPUT_DIR/data holds label files and shards,
+#         $OUTPUT_DIR/models holds U-Net checkpoints. Same variable as the BIOMASS jobs.
+OUTPUT_DIR="${OUTPUT_DIR:-$REPO/output}"
+DATA_DIR="${DATA_DIR:-$OUTPUT_DIR/data}"
 GATE_MODEL="${GATE_MODEL:-$REPO/models/nisar/gate/gate_5m_freqA_2gran.joblib}"
-MODEL_DIR="${MODEL_DIR:-$REPO/models/runs}"
+MODEL_DIR="${MODEL_DIR:-$OUTPUT_DIR/models}"
+mkdir -p "$DATA_DIR" "$MODEL_DIR"
 LOG_DIR="${LOG_DIR:-$REPO/logs}"
 mkdir -p "$LOG_DIR"
 
@@ -63,8 +68,12 @@ export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
 scale_tag() { echo "$1" | tr ',' '_' | sed 's/^/f/'; }
 
 require_gpu() {
-  # A 12 h allocation that silently falls back to CPU runs correctly and ~50x slower,
-  # which looks like success. Abort instead.
+  # A 12 h allocation that silently falls back to CPU runs correctly and ~50x slower, which looks
+  # like success. Abort instead. REQUIRE_GPU=0 skips the check, for a smoke test on a laptop only.
+  if [ "${REQUIRE_GPU:-1}" = 0 ]; then
+    echo "WARNING: REQUIRE_GPU=0 -- running WITHOUT the GPU check (smoke test only; a real run on CPU is ~50x slower)" >&2
+    return 0
+  fi
   python - <<'P' || { echo "ABORT: torch.cuda.is_available() is False" >&2; exit 3; }
 import sys, torch
 sys.exit(0 if torch.cuda.is_available() else 1)

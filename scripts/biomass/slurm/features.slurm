@@ -40,6 +40,8 @@ sbatch scripts/biomass/slurm/build_shard.slurm   # or skip the gate and use the 
 [ -e "$FEATURES" ] && [ "${OVERWRITE:-0}" != 1 ] && { echo "$FEATURES exists; set FEATURES=<new name> or OVERWRITE=1" >&2; exit 2; }
 echo "granule dirs under $GRANULE_BASE:"; ls -d "$GRANULE_BASE"/*/ | sed 's|.*/\(.*\)/|  \1|'
 
+if [ -f "$CREVASSE_AOI" ]; then echo "labels: AOI mosaic $CREVASSE_AOI"
+else echo "WARNING: no AOI mosaic at $CREVASSE_AOI -> this table will have NO labels (scoring-only): fine for Frangi shards, but gate.slurm cannot train on it. Run aoi.slurm first." >&2; fi
 stage "feature table over every granule under $GRANULE_BASE"
 python -m crevasse.biomass.bio_tile_features --base "$GRANULE_BASE" --out "$FEATURES" \
   ${ONLY:+--only "$ONLY"} ${NO_SKIP_NESZ:+--no-skip-nesz-fail} ${MAX_TILES:+--max-tiles "$MAX_TILES"} \

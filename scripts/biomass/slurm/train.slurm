@@ -63,13 +63,13 @@ RS_FLAG=""; [ -n "$RESUME" ] && RS_FLAG="--resume $RESUME"
 [ -e "$OUT/unet_best.safetensors" ] && [ -z "$RESUME" ] && [ "${OVERWRITE:-0}" != 1 ] && { echo "ABORT: $OUT already holds a trained run; set RUN=<new name>, RESUME=, or OVERWRITE=1" >&2; exit 2; }
 echo "shard=$SHARD  run=$RUN  out=$OUT"
 stage "1/4  GPU check";                    require_gpu
-stage "2/4  acceptance test on $SHARD";    python -m crevasse.biomass.bio_check_labels "$SHARD"
+stage "2/4  acceptance test on $SHARD";    python -m crevasse.biomass.bio_check_labels "$SHARD" --block-tiles "$BLOCK_TILES" --buffer-tiles "$BUFFER_TILES"
 stage "3/4  train ($EPOCHS epochs)"
 # shellcheck disable=SC2086
 python -m crevasse.biomass.bio_train_unet_supervised --shard "$SHARD" --channels "$CHANNELS" \
   --epochs "$EPOCHS" --batch-size "$BATCH" --lr "$LR" --lr-factor "$LR_FACTOR" --lr-patience "$LR_PATIENCE" \
   --bce-weight "$BCE_WEIGHT" --dice-weight "$DICE_WEIGHT" --pred-thresh "$PRED_THRESH" \
-  --base-channels 64 --consistency-weight 0.1 --block-tiles "$BLOCK_TILES" --buffer-tiles "$BUFFER_TILES" \
+  --base-channels "${BASE_CHANNELS:-64}" --consistency-weight 0.1 --block-tiles "$BLOCK_TILES" --buffer-tiles "$BUFFER_TILES" \
   --val-frac "$VAL_FRAC" --split-seed "$SPLIT_SEED" --num-workers "$NCPU" --output-dir "$OUT" \
   $AUX_FLAG $TT_FLAG $RS_FLAG
 stage "4/4  eval (CONTROL) + figures"

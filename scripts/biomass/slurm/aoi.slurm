@@ -15,9 +15,10 @@
 # <<< SBATCH
 # Stage -1: turn a directory of Earth Engine / AlphaEarth label GeoTIFFs into one mosaic VRT.
 #
-#   AOI_DIR=/path/to/earth_engine_export sbatch aoi.slurm
+#   sbatch aoi.slurm                                   # uses the AOI shipped in the repo (aoi/thwaites)
+#   AOI_DIR=/path/to/earth_engine_export sbatch aoi.slurm      # or your own
 #
-# Output: $CREVASSE_AOI (default $DATA_DIR/aoi_mosaic.vrt), a small XML file pointing at the
+# Output: $CREVASSE_AOI (default $OUTPUT_DIR/data/aoi_mosaic.vrt), a small XML file pointing at the
 # tiles in AOI_DIR -- keep AOI_DIR where it is, the VRT references it by relative path.
 #
 # Refuses (does not warn) on anything off the BIOMASS grid: not EPSG:3031, not 5 m square
@@ -31,8 +32,9 @@ for _d in "$(dirname "$0")" "${SLURM_SUBMIT_DIR:-}" "${SLURM_SUBMIT_DIR:-}/scrip
 done
 [ "${_found:-0}" = 1 ] || { echo "cannot locate/source common.sh (missing, or a transient filesystem I/O error -- retry); sbatch from the repo root"; exit 1; }
 job_begin bio_aoi "sbatch scripts/biomass/slurm/features.slurm     # CREVASSE_AOI=$CREVASSE_AOI is now used for labels"
-need AOI_DIR "set AOI_DIR=/path/to/directory/of/label/*.tif"
-[ -d "$AOI_DIR" ] || { echo "missing AOI_DIR: $AOI_DIR" >&2; exit 2; }
+if [ "$AOI_IS_DEFAULT" = 1 ]; then echo "AOI: none provided -> using the AOI shipped in the repo: $AOI_DIR"
+else echo "AOI: using AOI_DIR=$AOI_DIR"; fi
+[ -d "$AOI_DIR" ] || { echo "ABORT: AOI directory not found: $AOI_DIR$([ "$AOI_IS_DEFAULT" = 1 ] && echo " (the repo's default AOI is missing: restore aoi/thwaites or set AOI_DIR)")" >&2; exit 2; }
 [ -e "$CREVASSE_AOI" ] && [ "${OVERWRITE:-0}" != 1 ] && { echo "$CREVASSE_AOI exists; OVERWRITE=1 or set CREVASSE_AOI=<new>" >&2; exit 2; }
 stage "mosaic $AOI_DIR -> $CREVASSE_AOI (validates the grid)"
 python -m crevasse.biomass.bio_build_aoi_vrt --aoi-dir "$AOI_DIR" --out "$CREVASSE_AOI"

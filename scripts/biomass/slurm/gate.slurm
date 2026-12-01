@@ -29,7 +29,7 @@ for _d in "$(dirname "$0")" "${SLURM_SUBMIT_DIR:-}" "${SLURM_SUBMIT_DIR:-}/scrip
   [ -n "$_d" ] && [ -f "$_d/common.sh" ] && source "$_d/common.sh" && { _found=1; break; }
 done
 [ "${_found:-0}" = 1 ] || { echo "cannot locate/source common.sh (missing, or a transient filesystem I/O error -- retry); sbatch from the repo root"; exit 1; }
-job_begin bio_gate "SCALES="4 2 1 4,2,1" sbatch --array=0-3 scripts/biomass/slurm/build_shard.slurm   # picks up $GATE_OUT automatically"
+job_begin bio_gate "SCALES=\"4 2 1 4,2,1\" sbatch --array=0-3 scripts/biomass/slurm/build_shard.slurm   # picks up $GATE_OUT automatically"
 [ -f "$FEATURES" ] || { echo "missing feature table: $FEATURES (run features.slurm)" >&2; exit 2; }
 [ -e "$GATE_OUT" ] && [ "${OVERWRITE:-0}" != 1 ] && { echo "$GATE_OUT exists; OVERWRITE=1 or set GATE_OUT=<new>" >&2; exit 2; }
 mkdir -p "$(dirname "$GATE_OUT")"

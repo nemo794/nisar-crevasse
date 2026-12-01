@@ -182,6 +182,7 @@ def process_parallel(raster_path: str,
                       tile_size: int = 1024,
                       dilation_iterations: int = 1,
                       max_tiles: int = None,
+                      tile_offset: int = 0,
                       min_valid_fraction: float = 0.3,
                       save_dir: str = None,
                       num_workers: int = None,
@@ -224,6 +225,8 @@ def process_parallel(raster_path: str,
 
     valid_positions = [pos for pos in valid_positions if pos is not None]
 
+    if tile_offset:
+        valid_positions = valid_positions[tile_offset:]
     if max_tiles:
         valid_positions = valid_positions[:max_tiles]
 
@@ -330,6 +333,11 @@ def main():
     parser.add_argument("--tile-size", type=int, default=512,
                          help="Tile size; 512 matches the binary-classifier gate")
     parser.add_argument("--max-tiles", type=int, default=None)
+    parser.add_argument("--tile-offset", type=int, default=0,
+                         help="Skip this many valid tiles (scan order) before applying "
+                              "--max-tiles. For smoke tests: the first tiles in scan order are "
+                              "empty ground and keep nothing, so a small --max-tiles alone "
+                              "writes no label file.")
     parser.add_argument("--output-dir", type=str, default="data/crevasse_labels")
     parser.add_argument("--speckle-filter", type=str, default="ppb_fast",
                          choices=["lee", "enhanced_lee", "none", "ppb", "ppb_fast", "ppb_adaptive"])
@@ -461,6 +469,7 @@ def main():
         tile_size=args.tile_size,
         dilation_iterations=args.dilation_iterations,
         max_tiles=args.max_tiles,
+        tile_offset=args.tile_offset,
         min_valid_fraction=0.3,
         save_dir=args.output_dir,
         num_workers=args.num_workers,

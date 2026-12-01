@@ -19,8 +19,8 @@ scale** (the RF/orientation gating, `n_lines` and `orient_conc` all come from it
   untested.
 
 Output names encode the rule, so scale sets cannot collide: labels
-`$DATA_DIR/crevasse_labels/<tag>/crevasse_labels_<granule>_..._f421_..._meansoft.npz`, shards
-`$DATA_DIR/train_<granule id>_<tag>.npz` with `<tag>` like `f4_2_1`. Order is kept, so
+`$OUTPUT_DIR/data/crevasse_labels/<tag>/crevasse_labels_<granule>_..._f421_..._meansoft.npz`, shards
+`$OUTPUT_DIR/data/train_<granule id>_<tag>.npz` with `<tag>` like `f4_2_1`. Order is kept, so
 `4,2` and `2,4` are different labels.
 
 ## Jobs
@@ -50,8 +50,8 @@ GRANULE=$G MAX_TILES=20 SCALES="4" sbatch --array=0 scripts/nisar/slurm/build_la
 GRANULE=$G GID=025_019 SCALES="4 4,2,1 4,2" scripts/nisar/slurm/submit_sweep.sh
 
 # evaluate on the second acquisition (never trained on)
-CKPT=models/runs/nisar_unet_025_019_f4/unet_best \
-SHARD=data/train_025_091_f4.npz SUBSET=all sbatch scripts/nisar/slurm/eval.slurm
+CKPT=$OUTPUT_DIR/models/nisar_unet_025_019_f4/unet_best \
+SHARD=$OUTPUT_DIR/data/train_025_091_f4.npz SUBSET=all sbatch scripts/nisar/slurm/eval.slurm
 ```
 
 ## What you must modify for your cluster
@@ -79,9 +79,8 @@ What the conf holds:
 | `NODES`, `NTASKS_PER_CORE` | `-N`, `--ntasks-per-core=` | |
 | one `job` row per job | `-J -o -e -n --mem -t` | `-n` is also the worker count Python uses (`$NCPU`) |
 
-Logs go to `logs/<name>.o<jobid>` and `.e<jobid>` (arrays: `%A_%a`), relative to where you
-`sbatch`, so **submit from the repo root** and make sure `logs/` exists (the `submit_*.sh`
-scripts create it).
+Logs go to `$OUTPUT_DIR/logs/<RUN_ID>/<name>.<jobid>.log` (arrays: `%A_%a`), stdout and stderr
+together, every line prefixed with the job name; see "One log to send back".
 
 **Per-job limits.** Each job has its own row in `slurm_site.conf` (`-n`, `--mem`, `-t`, partition class).
 GPU jobs mirror your old jobs (`-n 32`, `128G`; `train` 48h, `eval` 1h, `check_shard` 30 min, `setup_env`
@@ -95,8 +94,7 @@ line in `slurm_apply_site.sh` (one place) and re-stamp.
 
 **Paths and the conda env** are not in the headers. Set them in the conf (uncomment the lines at
 the bottom of `slurm_site.conf`) or export them before `sbatch`; a value exported in your shell
-wins over the conf. The variables are `CREVASSE_ENV`, `CONDA_SH`, `DATA_DIR`, `GRANULE_BASE`,
-`MODEL_DIR`, `CREVASSE_CONTEXT_GRID`, `AOI_DIR`; per-run knobs are `SCALES`, `GRANULE`, `GID`, `MAX_TILES`, `OVERWRITE=1`.
+wins over the conf. The variables are `CREVASSE_ENV`, `CONDA_SH`, `OUTPUT_DIR`, `GRANULE`; per-run knobs are `SCALES`, `GRANULE`, `GID`, `MAX_TILES`, `OVERWRITE=1`.
 
 **`--gres`:** GPU jobs are stamped `-G 1`, as in your other jobs; a site that needs a GPU type
 changes that one `echo "#SBATCH -G 1"` line in `slurm_apply_site.sh`.
@@ -111,7 +109,8 @@ Set in `slurm_site.conf` (uncomment) or export before `sbatch`; an exported valu
 | `GID` | **required** for `train` / `submit_sweep` with `SCALES` | granule id, e.g. `025_019`, to find the shard `build_labels` wrote |
 | `GATE_MODEL` | `models/nisar/gate/gate_5m_freqA_2gran.joblib` | RF gate (P >= 0.65 before Frangi); 512 px tiles only |
 | `CONTEXT_NPZ` | unset | if set, `train` uses the grounded-ice block split (`--split-mode blocks --block-tiles 3 --split-buffer-tiles 1 --min-grounded 0.5`); otherwise `SPLIT_MODE` (default `spatial`), the older band split that put ~69% of validation on floating ice |
-| `DATA_DIR`, `MODEL_DIR` | `<repo>/data`, `<repo>/models/runs` | labels, shards / checkpoints |
+| `OUTPUT_DIR` | `<repo>/output` | **output**: everything generated; labels and shards in `data/`, checkpoints in `models/` |
+| `DATA_DIR`, `MODEL_DIR` | `$OUTPUT_DIR/data`, `$OUTPUT_DIR/models` | finer control: split them across two places |
 | `CREVASSE_ENV`, `CONDA_SH` | `crevasse`, auto | conda env; path to `conda.sh` |
 
 Per-run knobs: `SCALES`, `MAX_TILES`, `OVERWRITE=1`, `EPOCHS` (50), `BATCH` (8), `SPLIT_MODE`,
@@ -124,9 +123,41 @@ Per-run knobs: `SCALES`, `MAX_TILES`, `OVERWRITE=1`, `EPOCHS` (50), `BATCH` (8),
   (`docs/nisar/UNET_PIPELINE.md`, stage 6b), required by `--context-npz`;
 - the RF gate bundle shipped in `models/nisar/gate/`.
 
+## One log to send back
+
+`submit_full.sh` / `submit_sweep.sh` queue every job with `--dependency=afterok` (a job starts only
+when the previous one finished OK; if one fails its dependents are cancelled, not run on bad input),
+then a last **collector** job (`afterany`, so it runs even after a failure) merges everything into
+ONE file:
+
+```
+$OUTPUT_DIR/logs/<RUN_ID>/run.log        # also: $OUTPUT_DIR/logs/latest/run.log
+```
+
+It holds the submission (commands, job ids), the site config (account/email redacted), a `sacct`
+table with a VERDICT line, then each job's output in order: environment, versions, step banners,
+tracebacks, the FAILED block and the NEXT block. Progress bars are dropped, repeated warnings are
+counted instead of repeated, and very long sections keep the head and tail (the per-job files stay
+next to it). **If anything goes wrong, send `run.log`.**
+
+```bash
+DRY_RUN=1 scripts/biomass/slurm/submit_full.sh     # prints the sbatch lines, queues nothing
+MAX_TILES=20 ... scripts/biomass/slurm/submit_full.sh   # then a small real run first
+```
+
+**Where to run it from.** Anywhere. The submit scripts and the jobs locate the repo from their own
+path, and logs go to the absolute `$OUTPUT_DIR/logs/...`, so the current directory does not matter:
+`/path/to/crevasse/scripts/nisar/slurm/submit_full.sh` works. Submitting one job by hand,
+`sbatch scripts/.../train.slurm`, only needs the path to resolve (repo root, or give the full path).
+
+What to set once: `ACCOUNT`, `MAIL_USER`, `PARTITION_CPU/GPU` in `scripts/slurm_site.conf` (then
+`scripts/slurm_apply_site.sh`), and in the environment or conf: `GRANULE_BASE`, `OUTPUT_DIR`
+(`AOI_DIR` only if not using the AOI in the repo), plus `CUDA_MODULE`/`CREVASSE_ENV` if your cluster
+needs them.
+
 ## What each job tells you
 
-Every job prints, to `logs/<name>.o<jobid>` (and the failure block also to `.e`):
+Every job prints (into its own file and into `run.log`):
 
 - **Start:** the job name, host, job id (and array task).
 - **Each step:** a `=== step [time]` banner, so a failure names which step died.

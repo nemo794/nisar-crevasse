@@ -52,7 +52,7 @@ stage "1/3  GPU check"; require_gpu
 stage "2/3  train ($EPOCHS epochs)"
 # shellcheck disable=SC2086
 python -m crevasse.nisar.train_unet_supervised --shard "$SHARD" --epochs "$EPOCHS" --batch-size "$BATCH" \
-  --lr 1e-4 --base-channels 64 --consistency-weight 0.1 $SPLIT --num-workers "$NCPU" \
+  --lr 1e-4 --base-channels "${BASE_CHANNELS:-64}" --consistency-weight 0.1 $SPLIT --num-workers "$NCPU" \
   --output-dir "$OUT" $RS_FLAG ${TRAIN_ARGS:-}
 stage "3/3  eval (CONTROL) + figures"
 python -m crevasse.nisar.eval_shard --checkpoint "$OUT/unet_best" --shard "$SHARD" --subset val \

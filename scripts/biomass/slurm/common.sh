@@ -5,10 +5,8 @@
 #
 #   CREVASSE_ENV   conda env name                          [crevasse]
 #   CONDA_SH       path to conda.sh if `conda` is not on PATH   [auto]
-#   DATA_DIR       features npz, shards, granule dirs live under here  [$REPO/data]
-#   GRANULE_BASE   directory holding BIOMASS granule directories       [$DATA_DIR/biomass]
-#   FEATURES       bio_tile_features_t512.npz                  [$DATA_DIR/bio_tile_features_t512.npz]
-#   MODEL_DIR      checkpoints are written under here          [$REPO/models/runs]
+#   GRANULE_BASE, AOI_DIR, OUTPUT_DIR   the three directories you point it at (see below)
+#   FEATURES       feature table                    [$DATA_DIR/bio_tile_features_t512.npz]
 #   REQUIRE_GPU    1 = abort if CUDA is missing (train/eval)   [set per job]
 
 set -euo pipefail
@@ -24,16 +22,30 @@ NCPU="${SLURM_NTASKS:-${SLURM_CPUS_PER_TASK:-4}}"
 
 
 CREVASSE_ENV="${CREVASSE_ENV:-crevasse}"
-DATA_DIR="${DATA_DIR:-$REPO/data}"
-GRANULE_BASE="${GRANULE_BASE:-$DATA_DIR/biomass}"
+# ---- the three directories you point the pipeline at ---------------------------------------
+# INPUTS
+#   GRANULE_BASE  directory of granule directories (BIOMASS: BIO_*/ each holding *_{HH,HV,VH,VV}_intensity.tif)
+#   AOI_DIR       directory of Earth Engine label .tif tiles (EPSG:3031, 5 m, Byte, 1 = crevasse).
+#                 NOT SET -> the AOI shipped in the repo (aoi/thwaites) is used.
+# OUTPUT
+#   OUTPUT_DIR    everything the pipeline generates lands under here (default <repo>/output):
+#                   $OUTPUT_DIR/data    AOI mosaic, feature table, label files, shards
+#                   $OUTPUT_DIR/models  RF gate bundle, U-Net checkpoints
+# Set any of them in scripts/slurm_site.conf or export them before sbatch (exported wins).
+[ -z "${AOI_DIR:-}" ] && AOI_IS_DEFAULT=1 || AOI_IS_DEFAULT=0
+GRANULE_BASE="${GRANULE_BASE:-$REPO/data/biomass}"
+AOI_DIR="${AOI_DIR:-$REPO/aoi/thwaites}"
+OUTPUT_DIR="${OUTPUT_DIR:-$REPO/output}"
+DATA_DIR="${DATA_DIR:-$OUTPUT_DIR/data}"
+MODEL_DIR="${MODEL_DIR:-$OUTPUT_DIR/models}"
+mkdir -p "$DATA_DIR" "$MODEL_DIR"
 FEATURES="${FEATURES:-$DATA_DIR/bio_tile_features_t512.npz}"
-MODEL_DIR="${MODEL_DIR:-$REPO/models/runs}"
 LOG_DIR="${LOG_DIR:-$REPO/logs}"
 # continent-wide 2560 m context grid (7.2 MB); read by feature/shard/gate code via this var
-export CREVASSE_CONTEXT_GRID="${CREVASSE_CONTEXT_GRID:-$DATA_DIR/context_grid_2560m.npz}"
+# (an INPUT, not an output: it lives with the granules, not under OUTPUT_DIR)
+export CREVASSE_CONTEXT_GRID="${CREVASSE_CONTEXT_GRID:-$REPO/data/context_grid_2560m.npz}"
 # AlphaEarth label mosaic (a VRT that aoi.slurm writes from AOI_DIR). Absent -> scoring-only
 # feature table: fine for Frangi shards, but it cannot train the RF gate.
-AOI_DIR="${AOI_DIR:-}"
 export CREVASSE_AOI="${CREVASSE_AOI:-$DATA_DIR/aoi_mosaic.vrt}"
 # RF gate: the one gate.slurm trains from your AOIs. build_shard uses it when it exists
 # (or when GATE_BUNDLE is set); otherwise it falls back to the shipped bundle.
@@ -72,8 +84,12 @@ export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
 scale_tag() { echo "$1" | tr ',' '\n' | sort -rnu | paste -sd_ - | sed 's/^/f/'; }
 
 require_gpu() {
-  # A 12 h allocation that silently falls back to CPU runs correctly and ~50x slower,
-  # which looks like success. Abort instead.
+  # A 12 h allocation that silently falls back to CPU runs correctly and ~50x slower, which looks
+  # like success. Abort instead. REQUIRE_GPU=0 skips the check, for a smoke test on a laptop only.
+  if [ "${REQUIRE_GPU:-1}" = 0 ]; then
+    echo "WARNING: REQUIRE_GPU=0 -- running WITHOUT the GPU check (smoke test only; a real run on CPU is ~50x slower)" >&2
+    return 0
+  fi
   python - <<'P' || { echo "ABORT: torch.cuda.is_available() is False" >&2; exit 3; }
 import sys, torch
 sys.exit(0 if torch.cuda.is_available() else 1)

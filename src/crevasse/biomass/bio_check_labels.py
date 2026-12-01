@@ -94,10 +94,11 @@ def check_shard(d):
           f"{len(keys) - uniq} duplicates (need 0)")
 
 
-def check_split(d):
+def check_split(d, split_kw=None):
     from crevasse.biomass.bio_sar_dataset import buffered_split
+    split_kw = split_kw or {}
 
-    tr, va = buffered_split(d["x_m"], d["y_m"])
+    tr, va = buffered_split(d["x_m"], d["y_m"], **split_kw)
     check("both split sides non-empty", len(tr) > 0 and len(va) > 0,
           f"train {len(tr)}, val {len(va)}")
 
@@ -106,7 +107,7 @@ def check_split(d):
     # since buffered_split already enforces and prints it. This check instead confirms
     # the split is deterministic (same seed -> same split), which the "control that
     # matters" for eval depends on.
-    tr2, va2 = buffered_split(d["x_m"], d["y_m"])
+    tr2, va2 = buffered_split(d["x_m"], d["y_m"], **split_kw)
     check("split is deterministic given the same seed",
           np.array_equal(tr, tr2) and np.array_equal(va, va2),
           "repeated call with default seed reproduces the identical split -- required "
@@ -133,11 +134,11 @@ def check_augmentation():
           f"std {std:.4f} on a flat zero image, 4 channels (need 0.005-0.15)")
 
 
-def check_batch(shard_path, d):
+def check_batch(shard_path, d, split_kw=None):
     from crevasse.biomass.bio_sar_dataset import create_shard_dataloaders
 
     tr, va, mu, sd, cidx, _ = create_shard_dataloaders(shard_path, batch_size=4,
-                                                        num_workers=0)
+                                                        num_workers=0, **(split_kw or {}))
     n_ch = len(cidx)
     check("normalization is finite", np.isfinite(mu) and np.isfinite(sd) and sd > 0,
           f"mu={mu:.3f} sd={sd:.3f}")
@@ -156,7 +157,18 @@ def check_batch(shard_path, d):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("shard", help="a .npz shard from bio_build_shard.py")
+    ap.add_argument("--block-tiles", type=int, default=None,
+                    help="split block edge in tiles (default: the training default, 32 = 82 km). "
+                         "Only lower it for a smoke test on a tiny shard that cannot fill 82 km "
+                         "blocks; the real acceptance test uses the default.")
+    ap.add_argument("--buffer-tiles", type=int, default=None,
+                    help="split buffer in tiles (default 16 = 41 km); see --block-tiles")
     args = ap.parse_args()
+    split_kw = {}
+    if args.block_tiles is not None:
+        split_kw["block_tiles"] = args.block_tiles
+    if args.buffer_tiles is not None:
+        split_kw["buffer_tiles"] = args.buffer_tiles
 
     d = load_shard(args.shard)
     print(f"\n=== {args.shard}\n")
@@ -164,11 +176,11 @@ def main():
     print("SHARD")
     check_shard(d)
     print("\nSPLIT")
-    check_split(d)
+    check_split(d, split_kw)
     print("\nAUGMENTATION")
     check_augmentation()
     print("\nDATALOADER")
-    check_batch(args.shard, d)
+    check_batch(args.shard, d, split_kw)
 
     failed = [n for n, ok in RESULTS if not ok]
     print(f"\n{'=' * 70}")

@@ -31,6 +31,6 @@ SHARD="${SHARD:-$DATA_DIR/train_biomass_frangi_f4_2_1.npz}"
 [ -f "$SHARD" ] || { echo "ABORT: no shard at $SHARD (build it: build_shard.slurm)" >&2; exit 2; }
 stage "GPU / torch build check"; require_gpu
 stage "acceptance test on $SHARD"
-python -m crevasse.biomass.bio_check_labels "$SHARD"
+python -m crevasse.biomass.bio_check_labels "$SHARD" ${BLOCK_TILES:+--block-tiles "$BLOCK_TILES"} ${BUFFER_TILES:+--buffer-tiles "$BUFFER_TILES"}
 echo; echo "All checks pass."
 job_end

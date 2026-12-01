@@ -1,40 +1,42 @@
-#!/usr/bin/env bash
-# THE WHOLE THING from two inputs: your Earth Engine AOI label tiles and a directory of granules.
+#!/bin/bash
+# THE WHOLE BIOMASS FLOW as ONE chain of dependent jobs, ONE merged log.
 #
-#   AOI_DIR=/data/ee_export GRANULE_BASE=/data/biomass_granules \
-#   SCALES="4 2 1 4,2,1" scripts/biomass/slurm/submit_full.sh
+#   scripts/biomass/slurm/submit_full.sh                       # SCALES="4 2 1 4,2,1"
+#   SCALES="4 4,2,1" scripts/biomass/slurm/submit_full.sh
+#   DRY_RUN=1 scripts/biomass/slurm/submit_full.sh             # print every sbatch, submit nothing
 #
-#   aoi -> features -> gate (train RF) -> build_shard[scale i] -> train[scale i]
+#   aoi -> features -> gate (train RF) -> build_shard[scale i] -> train[scale i] -> collect -> run.log
 #
-# The gate is TRAINED FROM YOUR AOIs and is what filters tiles before the Frangi soft labels,
-# so a different AOI gives different shards. For a new run use new names so nothing is
-# overwritten:   FEATURES=... GATE_OUT=... CREVASSE_AOI=... (all refuse to overwrite).
+# Inputs/outputs come from scripts/slurm_site.conf (GRANULE_BASE, AOI_DIR [default: the repo's
+# aoi/thwaites], OUTPUT_DIR). Each job waits for the one before it (afterok); if one fails, every
+# job that depended on it is CANCELLED, not left pending. The collector always runs last and writes
+#   $OUTPUT_DIR/logs/<RUN_ID>/run.log     <- the single file to send when something goes wrong
 #
-# SKIP_AOI=1 / SKIP_FEATURES=1 / SKIP_GATE=1 skip a stage that already produced its output.
-# SKIP_GATE=1 with no GATE_BUNDLE uses the shipped gate. Each stage is `afterok` on the one
-# before; if one fails the rest stay pending -- scancel them.
+# SKIP_AOI=1 / SKIP_FEATURES=1 / SKIP_GATE=1 skip a stage whose output already exists.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-cd "$HERE/../../.."; mkdir -p logs   # -o/-e paths are relative to the submit dir and must exist
+source "$HERE/../../slurm_submit_lib.sh"
 export SCALES="${SCALES:-4 2 1 4,2,1}"
 LAST=$(( $(wc -w <<<"$SCALES") - 1 ))
-echo "scale sets: $SCALES"
+
+submit_begin "biomass full: aoi -> features -> gate -> shards[$SCALES] -> train"
+echo "granules: ${GRANULE_BASE:-<default: <repo>/data/biomass>}"
+echo "AOI:      ${AOI_DIR:-<not set: the AOI shipped in the repo, aoi/thwaites>}"
+echo "output:   $OUTPUT_DIR"
+echo "scales:   $SCALES"; echo
 
 prev=""
-stage() {  # stage <name> <skipvar> <script> ; sets $prev to the new job id
-  local name="$1" skip="$2" script="$3" dep=""
-  [ -n "$prev" ] && dep="--dependency=afterok:$prev"
-  if [ "${!skip:-0}" = 1 ]; then echo "$name: skipped ($skip=1)"; return; fi
-  prev=$(sbatch --parsable $dep --export=ALL "$HERE/$script"); echo "$name: $prev"
+stage() {  # stage <label> <skipvar> <script>
+  local label="$1" skip="$2" script="$3"
+  if [ "${!skip:-0}" = 1 ]; then echo "  $label: skipped ($skip=1)"; return; fi
+  submit_job "$label" "$HERE/$script" "${prev:+afterok:$prev}"; prev="$JID"
 }
-if [ "${SKIP_AOI:-0}" != 1 ]; then : "${AOI_DIR:?set AOI_DIR (or SKIP_AOI=1 if CREVASSE_AOI already exists)}"; fi
 stage aoi      SKIP_AOI      aoi.slurm
 stage features SKIP_FEATURES features.slurm
 stage gate     SKIP_GATE     gate.slurm
 
-dep=""; [ -n "$prev" ] && dep="--dependency=afterok:$prev"
-B=$(sbatch --parsable --array=0-$LAST $dep --export=ALL "$HERE/build_shard.slurm"); echo "build: $B"
+submit_job build_shard "$HERE/build_shard.slurm" "${prev:+afterok:$prev}" "0-$LAST"; B="$JID"
 for i in $(seq 0 "$LAST"); do
-  T=$(sbatch --parsable --array=$i --dependency=afterok:${B}_$i --export=ALL "$HERE/train.slurm")
-  echo "  train[$i]: $T  (after ${B}_$i)"
+  submit_job "train[$i]" "$HERE/train.slurm" "afterok:${B}_$i" "$i"
 done
+submit_end

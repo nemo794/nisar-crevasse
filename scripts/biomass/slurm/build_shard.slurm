@@ -64,5 +64,5 @@ python -m crevasse.biomass.bio_build_shard_frangi \
   ${MAX_TILES:+--max-tiles "$MAX_TILES"}
 
 stage "acceptance test on the new shard"
-python -m crevasse.biomass.bio_check_labels "$OUT"
+python -m crevasse.biomass.bio_check_labels "$OUT" ${BLOCK_TILES:+--block-tiles "$BLOCK_TILES"} ${BUFFER_TILES:+--buffer-tiles "$BUFFER_TILES"}
 job_end

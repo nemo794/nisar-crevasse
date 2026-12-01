@@ -39,15 +39,15 @@ LBL_DIR="$DATA_DIR/crevasse_labels/$TAG"
 job_begin "nisar_labels[$TAG]" "sbatch scripts/nisar/slurm/check_shard.slurm     # SHARD=$SHARD
 then:  SHARD=$SHARD sbatch scripts/nisar/slurm/train.slurm"
 [ -f "$GRANULE" ] || { echo "ABORT: no granule at $GRANULE" >&2; exit 2; }
-[ -f "$GATE_MODEL" ] || { echo "ABORT: no gate bundle at $GATE_MODEL (set GATE_MODEL)" >&2; exit 2; }
+[ -n "${NO_GATE:-}" ] || [ -f "$GATE_MODEL" ] || { echo "ABORT: no gate bundle at $GATE_MODEL (set GATE_MODEL)" >&2; exit 2; }
 [ -e "$SHARD" ] && [ "${OVERWRITE:-0}" != 1 ] && { echo "ABORT: $SHARD exists; OVERWRITE=1 to replace" >&2; exit 2; }
 mkdir -p "$LBL_DIR"
 EXTRA=""; case "$SET" in *,*) EXTRA="--no-orient-rect";; esac
 echo "scale set [$IDX]: $SET ($TAG)  ${EXTRA:-single-scale, rect target}"
 stage "soft labels, scale set $SET"
 python -m crevasse.nisar.build_crevasse_labels --raster "$GRANULE" --tile-size 512 \
-  --ridge-factors "$SET" $EXTRA --gate-model "$GATE_MODEL" --num-workers "$NCPU" \
-  --output-dir "$LBL_DIR" ${MAX_TILES:+--max-tiles "$MAX_TILES"}
+  --ridge-factors "$SET" $EXTRA ${NO_GATE:+--no-gate} --gate-model "$GATE_MODEL" --num-workers "$NCPU" \
+  --output-dir "$LBL_DIR" ${MAX_TILES:+--max-tiles "$MAX_TILES"} ${TILE_OFFSET:+--tile-offset "$TILE_OFFSET"}
 LBL="$(ls -t "$LBL_DIR"/*.npz 2>/dev/null | head -1 || true)"
 [ -n "$LBL" ] || { echo "ABORT: no label file was written. Scale set $SET kept 0 tiles (a LARGE FIRST factor finds no ridges on a 512 px tile; put a smaller one first, e.g. 4,8)." >&2; exit 2; }
 stage "pack the shard from $LBL"

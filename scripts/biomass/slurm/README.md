@@ -18,7 +18,7 @@ factors. The shard records its factors in `ridge_factors`; the file name carries
 | file | what | resources |
 |---|---|---|
 | `setup_env.slurm` | conda env + `pip install -e .`, once per machine | CPU |
-| `aoi.slurm` | **stage -1**: mosaic `AOI_DIR`'s Earth Engine tiles into one VRT (validates the grid) | CPU, 1c / 8G |
+| `aoi.slurm` | **stage -1**: mosaic the AOI tiles (yours, or the repo's `aoi/thwaites`) into one VRT; validates the grid | CPU, 1c / 8G |
 | `features.slurm` | **stage 0**: per-tile feature table over every granule dir under `GRANULE_BASE` | CPU, 4c / 48G |
 | `build_shard.slurm` | one shard per scale set (job array) + label check | CPU, 16c / 96G |
 | `train.slurm` | train + val-control eval + figures for one shard | 1 GPU |
@@ -33,13 +33,25 @@ factors. The shard records its factors in `ridge_factors`; the file name carries
 
 ## Run order
 
-Two inputs: **a directory of Earth Engine / AlphaEarth label tiles (`AOI_DIR`)** and **a
-directory of granules (`GRANULE_BASE`)**. `submit_full.sh` runs everything:
+Three directories, all environment variables (set in `scripts/slurm_site.conf` or exported; an
+exported value wins):
+
+| variable | what | if you do not set it |
+|---|---|---|
+| `GRANULE_BASE` | directory of granule directories | `<repo>/data/biomass` |
+| `AOI_DIR` | directory of Earth Engine label `.tif` tiles | **the AOI shipped in the repo, `aoi/thwaites`** (4 tiles, ~64 MB, Thwaites) |
+| `OUTPUT_DIR` | where everything generated goes | `<repo>/output` |
+
+Under `OUTPUT_DIR`: `data/` holds the AOI mosaic, feature table, label files and shards;
+`models/` holds the RF gate bundle and the U-Net checkpoints. So a different `OUTPUT_DIR` keeps one
+run's results separate from another's.
+
+`submit_full.sh` runs everything:
 
 ```
 setup_env  (once per machine)
    |
-aoi        (AOI_DIR/*.tif -> one mosaic VRT; refuses anything off the BIOMASS grid)
+aoi        ($AOI_DIR/*.tif, default aoi/thwaites -> one mosaic VRT; refuses anything off the BIOMASS grid)
    |
 features   (every granule dir under GRANULE_BASE -> $FEATURES, labelled from the AOI)
    |
@@ -64,20 +76,23 @@ gate and therefore different soft-label shards. `submit_full.sh` handles the ord
 cd <repo>
 sbatch scripts/biomass/slurm/setup_env.slurm
 
-# THE WHOLE THING. New table/gate names keep the old six-granule ones untouched.
-AOI_DIR=/path/to/earth_engine_export  GRANULE_BASE=/path/to/granules \
-FEATURES=data/bio_tile_features_t512_all.npz  GATE_OUT=models/runs/bio_gate_all.joblib \
+# THE WHOLE THING, with the AOI that ships in the repo (aoi/thwaites):
+GRANULE_BASE=/path/to/granules OUTPUT_DIR=/scratch/run1 \
+SCALES="4 2 1 4,2,1" scripts/biomass/slurm/submit_full.sh
+
+# the same with YOUR OWN Earth Engine AOI tiles
+AOI_DIR=/path/to/earth_engine_export GRANULE_BASE=/path/to/granules OUTPUT_DIR=/scratch/run2 \
 SCALES="4 2 1 4,2,1" scripts/biomass/slurm/submit_full.sh
 
 # skip stages that already have their output
 SKIP_AOI=1 SKIP_FEATURES=1 SKIP_GATE=1 SCALES="4 4,2,1" scripts/biomass/slurm/submit_full.sh
 
 # smoke test one stage first: 5 tiles per granule
-MAX_TILES=5 FEATURES=data/feat_smoke.npz sbatch scripts/biomass/slurm/features.slurm
+MAX_TILES=5 OUTPUT_DIR=/tmp/smoke sbatch scripts/biomass/slurm/features.slurm
 
 # test a checkpoint on another scale's shard
-CKPT=models/runs/bio_unet_f4/unet_best \
-SHARD=data/train_biomass_frangi_f2.npz SUBSET=all sbatch scripts/biomass/slurm/eval.slurm
+CKPT=$OUTPUT_DIR/models/bio_unet_f4/unet_best \
+SHARD=$OUTPUT_DIR/data/train_biomass_frangi_f2.npz SUBSET=all sbatch scripts/biomass/slurm/eval.slurm
 ```
 
 **Exporting the AOI from Earth Engine.** `crs='EPSG:3031'`, `scale=5`, one Byte band, `1` =
@@ -98,6 +113,11 @@ real but its quality is unproven; do not read its AUC as a result.
 median is at or below the noise floor (NESZ, -27 dB); the M03 S3 granule was skipped at -32 dB
 in a test. The job prints the tile count per granule at the end; read it. `NO_SKIP_NESZ=1`
 keeps them all.
+
+**Default AOI.** With no `AOI_DIR`, `aoi.slurm` mosaics the AOI shipped in `aoi/thwaites` (the same Thwaites
+labels the shipped models were trained against), so the flow runs with only `GRANULE_BASE`. A granule outside
+that AOI's bounds gets no usable labels: its tiles are not inside the export box, so they cannot be
+trained on. Give your own `AOI_DIR` for other ground.
 
 **Labels from AOI.** Without `CREVASSE_AOI` the table is scoring-only (`aoi_pos` NaN): fine for
 Frangi shards, but `gate` aborts, because there is nothing to train on.
@@ -130,9 +150,8 @@ What the conf holds:
 | `NODES`, `NTASKS_PER_CORE` | `-N`, `--ntasks-per-core=` | |
 | one `job` row per job | `-J -o -e -n --mem -t` | `-n` is also the worker count Python uses (`$NCPU`) |
 
-Logs go to `logs/<name>.o<jobid>` and `.e<jobid>` (arrays: `%A_%a`), relative to where you
-`sbatch`, so **submit from the repo root** and make sure `logs/` exists (the `submit_*.sh`
-scripts create it).
+Logs go to `$OUTPUT_DIR/logs/<RUN_ID>/<name>.<jobid>.log` (arrays: `%A_%a`), stdout and stderr
+together, every line prefixed with the job name; see "One log to send back".
 
 **Per-job limits.** Each job has its own row in `slurm_site.conf` (`-n`, `--mem`, `-t`, partition class), so
 a 30-minute check and a 48-hour training run do not share one limit. The GPU jobs mirror your old jobs
@@ -149,8 +168,8 @@ line in `slurm_apply_site.sh` (one place) and re-stamp.
 
 **Paths and the conda env** are not in the headers. Set them in the conf (uncomment the lines at
 the bottom of `slurm_site.conf`) or export them before `sbatch`; a value exported in your shell
-wins over the conf. The variables are `CREVASSE_ENV`, `CONDA_SH`, `DATA_DIR`, `GRANULE_BASE`,
-`MODEL_DIR`, `CREVASSE_CONTEXT_GRID`, `AOI_DIR`; the per-run knobs (`SCALES`, `MAX_TILES`, `OVERWRITE=1`, ...) are listed under
+wins over the conf. The variables are `CREVASSE_ENV`, `CONDA_SH`, `GRANULE_BASE`,
+`OUTPUT_DIR`, `AOI_DIR`, `CREVASSE_CONTEXT_GRID`; the per-run knobs (`SCALES`, `MAX_TILES`, `OVERWRITE=1`, ...) are listed under
 "Things to know".
 
 **`--gres`:** GPU jobs are stamped `-G 1`, as in your other jobs; a site that needs a GPU type
@@ -162,14 +181,15 @@ Set in `slurm_site.conf` (uncomment) or export before `sbatch`; an exported valu
 
 | variable | default | meaning |
 |---|---|---|
-| `AOI_DIR` | unset | **directory of Earth Engine label `.tif` tiles**, read by `aoi` |
-| `GRANULE_BASE` | `$DATA_DIR/biomass` | directory holding the granule directories |
-| `CREVASSE_AOI` | `$DATA_DIR/aoi_mosaic.vrt` | the mosaic `aoi` writes (or point at an existing one) |
+| `GRANULE_BASE` | `<repo>/data/biomass` | **input**: directory holding the granule directories |
+| `AOI_DIR` | `<repo>/aoi/thwaites` | **input**: Earth Engine label tiles; unset = the AOI shipped in the repo |
+| `OUTPUT_DIR` | `<repo>/output` | **output**: everything generated (`data/`, `models/` underneath) |
+| `CREVASSE_AOI` | `$OUTPUT_DIR/data/aoi_mosaic.vrt` | the mosaic `aoi` writes (or point at an existing one) |
 | `FEATURES` | `$DATA_DIR/bio_tile_features_t512.npz` | tile feature table; the shard builder reads its granule list from here |
 | `GATE_OUT` | `$MODEL_DIR/bio_gate_retrained.joblib` | where `gate` writes, and what `build_shard` uses if it exists |
 | `GATE_BUNDLE` | unset | force a specific gate for `build_shard` |
-| `CREVASSE_CONTEXT_GRID` | `$DATA_DIR/context_grid_2560m.npz` | 7.2 MB continent grid for the grounded fraction; **must exist** (copy it from the old research tree's `data/`) |
-| `DATA_DIR`, `MODEL_DIR` | `<repo>/data`, `<repo>/models/runs` | shards / checkpoints |
+| `CREVASSE_CONTEXT_GRID` | `<repo>/data/context_grid_2560m.npz` | 7.2 MB continent grid for the grounded fraction; **must exist** (copy it from the old research tree's `data/`) |
+| `DATA_DIR`, `MODEL_DIR` | `$OUTPUT_DIR/data`, `$OUTPUT_DIR/models` | finer control: split the shards and the checkpoints across two places |
 | `CREVASSE_ENV`, `CONDA_SH` | `crevasse`, auto | conda env; path to `conda.sh` if `conda` is not on PATH in batch jobs |
 | `ENV_FILE` | `environment.yml` | what `setup_env` builds. A GPU node may need a CUDA build of torch: edit the file or install torch afterwards |
 
@@ -189,9 +209,41 @@ The jobs do not create these (see the top-level README, "Building the training d
   and carrying the AlphaEarth comparison columns;
 - the default **RF gate bundle** in `models/biomass/gate/` (the shard builder runs it first).
 
+## One log to send back
+
+`submit_full.sh` / `submit_sweep.sh` queue every job with `--dependency=afterok` (a job starts only
+when the previous one finished OK; if one fails its dependents are cancelled, not run on bad input),
+then a last **collector** job (`afterany`, so it runs even after a failure) merges everything into
+ONE file:
+
+```
+$OUTPUT_DIR/logs/<RUN_ID>/run.log        # also: $OUTPUT_DIR/logs/latest/run.log
+```
+
+It holds the submission (commands, job ids), the site config (account/email redacted), a `sacct`
+table with a VERDICT line, then each job's output in order: environment, versions, step banners,
+tracebacks, the FAILED block and the NEXT block. Progress bars are dropped, repeated warnings are
+counted instead of repeated, and very long sections keep the head and tail (the per-job files stay
+next to it). **If anything goes wrong, send `run.log`.**
+
+```bash
+DRY_RUN=1 scripts/biomass/slurm/submit_full.sh     # prints the sbatch lines, queues nothing
+MAX_TILES=20 ... scripts/biomass/slurm/submit_full.sh   # then a small real run first
+```
+
+**Where to run it from.** Anywhere. The submit scripts and the jobs locate the repo from their own
+path, and logs go to the absolute `$OUTPUT_DIR/logs/...`, so the current directory does not matter:
+`/path/to/crevasse/scripts/biomass/slurm/submit_full.sh` works. Submitting one job by hand,
+`sbatch scripts/.../train.slurm`, only needs the path to resolve (repo root, or give the full path).
+
+What to set once: `ACCOUNT`, `MAIL_USER`, `PARTITION_CPU/GPU` in `scripts/slurm_site.conf` (then
+`scripts/slurm_apply_site.sh`), and in the environment or conf: `GRANULE_BASE`, `OUTPUT_DIR`
+(`AOI_DIR` only if not using the AOI in the repo), plus `CUDA_MODULE`/`CREVASSE_ENV` if your cluster
+needs them.
+
 ## What each job tells you
 
-Every job prints, to `logs/<name>.o<jobid>` (and the failure block also to `.e`):
+Every job prints (into its own file and into `run.log`):
 
 - **Start:** the job name, host, job id (and array task).
 - **Each step:** a `=== step [time]` banner, so a failure names which step died.
