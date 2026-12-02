@@ -32,11 +32,11 @@ clean() {
   #    is printed once per tile per worker, hundreds of times. Keep the FIRST of each distinct
   #    warning and count the rest. They are almost never the cause of a failure; a traceback is.
   # 3) identical consecutive lines are collapsed
-  tr '\r' '\n' < "$1" | grep -vE 'it/s\]|s/it\]|^[[:space:]]*[0-9]+%\|' \
+  tr '\r' '\n' < "$1" | grep -vE '[0-9]+%\|.*(it/s|s/it)|^[[:space:]]*[0-9]+%\||Applying fast PPB filter' \
   | awk '
       { line=$0; sub(/^\[[^]]*\] /, "", line) }
       line ~ /(Warning|warnings\.warn)/ && line ~ /\.py:[0-9]+/ {
-          key=line; sub(/^.*\/([^\/]+\.py:[0-9]+)/, "\\1", key)
+          key=line; if (match(line, /[A-Za-z_0-9]+\.py:[0-9]+/)) key=substr(line, RSTART)
           if (key in seen) { seen[key]++; skipnext=1; next }
           seen[key]=1; order[++n]=key; print; skipnext=0; keepnext=1; next }
       skipnext { skipnext=0; next }
