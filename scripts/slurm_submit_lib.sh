@@ -31,7 +31,7 @@ submit_begin() {
     echo "user=$(id -un)  host=$(hostname)  cwd=$(pwd)"
     echo "command=$0 $*"
     echo "git=$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo none)$([ -n "$(git -C "$REPO" status --porcelain 2>/dev/null)" ] && echo ' (uncommitted changes)')"
-    for v in GRANULE_BASE AOI_DIR OUTPUT_DIR GRANULE GID SCALES MAX_TILES ONLY SKIP_AOI SKIP_FEATURES SKIP_GATE FEATURES GATE_OUT \
+    for v in GRANULE_BASE AOI_DIR OUTPUT_DIR GRANULE GID SCALES MAX_TILES ONLY SKIP_AOI SKIP_FEATURES SKIP_GATE SKIP_SHARD BLOCK_TILES BUFFER_TILES RUN FEATURES GATE_OUT \
              CREVASSE_ENV CUDA_MODULE REQUIRE_GPU OVERWRITE EPOCHS BATCH; do
       [ -n "${!v:-}" ] && echo "env $v=${!v}"
     done

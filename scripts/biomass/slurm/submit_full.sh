@@ -12,7 +12,8 @@
 # job that depended on it is CANCELLED, not left pending. The collector always runs last and writes
 #   $OUTPUT_DIR/logs/<RUN_ID>/run.log     <- the single file to send when something goes wrong
 #
-# SKIP_AOI=1 / SKIP_FEATURES=1 / SKIP_GATE=1 skip a stage whose output already exists.
+# SKIP_AOI=1 / SKIP_FEATURES=1 / SKIP_GATE=1 / SKIP_SHARD=1 skip a stage whose output already exists
+# (SKIP_SHARD=1 = retrain only, from the shards already built).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 source "$HERE/../../slurm_submit_lib.sh"
@@ -42,8 +43,17 @@ stage aoi      SKIP_AOI      aoi.slurm
 stage features SKIP_FEATURES features.slurm
 stage gate     SKIP_GATE     gate.slurm
 
-submit_job build_shard "$HERE/build_shard.slurm" "${prev:+afterok:$prev}" "0-$LAST"; B="$JID"
-for i in $(seq 0 "$LAST"); do
-  submit_job "train[$i]" "$HERE/train.slurm" "afterok:${B}_$i" "$i"
-done
+# SKIP_SHARD=1: reuse the shards already in $DATA_DIR (retrain with other settings, e.g. BLOCK_TILES).
+# build_shard refuses to overwrite a finished shard, so without this a retrain would fail at step 1.
+if [ "${SKIP_SHARD:-0}" = 1 ]; then
+  echo "  build_shard: skipped (SKIP_SHARD=1) -- train reads the existing shards under $OUTPUT_DIR/data"
+  for i in $(seq 0 "$LAST"); do
+    submit_job "train[$i]" "$HERE/train.slurm" "${prev:+afterok:$prev}" "$i"
+  done
+else
+  submit_job build_shard "$HERE/build_shard.slurm" "${prev:+afterok:$prev}" "0-$LAST"; B="$JID"
+  for i in $(seq 0 "$LAST"); do
+    submit_job "train[$i]" "$HERE/train.slurm" "afterok:${B}_$i" "$i"
+  done
+fi
 submit_end
