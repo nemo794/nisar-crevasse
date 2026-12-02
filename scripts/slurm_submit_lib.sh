@@ -12,7 +12,7 @@
 _SL_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$_SL_HERE/.." && pwd)"; export REPO
 # same site settings the jobs read, so OUTPUT_DIR agrees with the jobs'
-[ -f "$REPO/scripts/slurm_site.conf" ] && eval "$(grep -v '^job ' "$REPO/scripts/slurm_site.conf")"
+source "$REPO/scripts/slurm_conf_load.sh"; load_site_conf "$REPO/scripts/slurm_site.conf"
 OUTPUT_DIR="${OUTPUT_DIR:-$REPO/output}"
 
 SL_JOB_IDS=()

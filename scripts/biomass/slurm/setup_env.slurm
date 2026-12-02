@@ -34,7 +34,7 @@ done
 [ -n "${JOBS_DIR:-}" ] || { echo "cannot locate common.sh; sbatch from the repo root"; exit 1; }
 REPO="$(cd "$JOBS_DIR/../../.." && pwd)"
 source "$REPO/scripts/slurm_lib.sh"      # not common.sh: that one activates the env we are about to build
-[ -f "$REPO/scripts/slurm_site.conf" ] && eval "$(grep -v '^job ' "$REPO/scripts/slurm_site.conf")"
+source "$REPO/scripts/slurm_conf_load.sh"; load_site_conf "$REPO/scripts/slurm_site.conf"
 CUDA_WHEEL="${CUDA_WHEEL:-cu124}"
 job_begin crevasse_setup "sbatch scripts/biomass/slurm/check_shard.slurm      # SHARD=<a shard>  -- verifies the env on a GPU before long jobs
 (every job takes CREVASSE_ENV, so: CREVASSE_ENV=$ENV_NAME sbatch ...)"

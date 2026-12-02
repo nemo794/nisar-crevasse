@@ -15,7 +15,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 # Shared site settings: the non-"job" lines of scripts/slurm_site.conf are plain shell. Values
 # exported in your shell win (each default below is ${VAR:-default}); the conf only sets
 # anything it uncomments.
-[ -f "$REPO/scripts/slurm_site.conf" ] && eval "$(grep -v '^job ' "$REPO/scripts/slurm_site.conf")"
+source "$REPO/scripts/slurm_conf_load.sh"; load_site_conf "$REPO/scripts/slurm_site.conf"
 # CPU count the job was given with -n. Python worker pools read this, so editing -n in
 # slurm_site.conf (and re-stamping) is the only place to change it.
 NCPU="${SLURM_NTASKS:-${SLURM_CPUS_PER_TASK:-4}}"
