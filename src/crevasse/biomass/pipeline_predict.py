@@ -43,7 +43,6 @@ from typing import Optional
 import numpy as np
 
 from crevasse.biomass.bio_predict import BiomassGate
-from crevasse.biomass.bio_unet_predict import BiomassUNetSegmenter
 
 
 @dataclass
@@ -57,9 +56,15 @@ class PipelineResult:
 class BiomassCrevassePipeline:
     """Coordinates `BiomassGate` -> filter -> `BiomassUNetSegmenter` -> scatter back."""
 
-    def __init__(self, gate=None, segmenter=None, gate_method="rf", gate_thresh=0.65):
+    def __init__(self, gate=None, segmenter=None, gate_method="rf", gate_thresh=0.65,
+                 onnx=None, onnx_threads=None):
         """`gate=`/`segmenter=` accept pre-built `BiomassGate`/`BiomassUNetSegmenter`
         instances, for a caller that needs a non-default bundle/checkpoint.
+        `onnx`: run the U-Net through ONNX Runtime instead of PyTorch (CPU, no torch needed at
+        inference; see `bio_unet_onnx.py`). `True` = the model file next to the default
+        checkpoint (`unet_seg.onnx`, made once with `python -m crevasse.biomass.bio_unet_onnx
+        export`); a path = that file. Ignored if `segmenter=` is given. `onnx_threads` caps its
+        CPU threads (default: all).
         `gate_method`: "rf" (default, matches `bio_build_shard_frangi.py`) or "cnn" --
         NOT "both", since `run` has one gate_prob/gate_flag output to threshold; use
         `BiomassGate` directly for a two-model comparison, this class does not merge or
@@ -75,12 +80,19 @@ class BiomassCrevassePipeline:
                 f"BiomassGate.predict_proba(..., method='both') directly for a two-model "
                 f"comparison, this class does not merge or choose between them.")
         self.gate = gate if gate is not None else BiomassGate()
-        self.segmenter = segmenter if segmenter is not None else BiomassUNetSegmenter()
+        if segmenter is None and onnx:
+            from crevasse.biomass.bio_unet_onnx import BiomassOnnxSegmenter, DEFAULT_ONNX
+            segmenter = BiomassOnnxSegmenter(DEFAULT_ONNX if onnx is True else onnx,
+                                             threads=onnx_threads)
+        if segmenter is None:
+            from crevasse.biomass.bio_unet_predict import BiomassUNetSegmenter
+            segmenter = BiomassUNetSegmenter()
+        self.segmenter = segmenter
         self.gate_method = gate_method
         self.gate_thresh = gate_thresh
 
     def run(self, inten, x_m=None, y_m=None, gate_thresh=None, unet_thresh=None,
-            batch_size=8):
+            batch_size=None):
         """(N, 4, 512, 512) linear intensity -> `PipelineResult`, N in, N out, same order.
 
         `x_m`/`y_m`: EPSG:3031 tile top-left metres, one per tile. Only required if this
@@ -88,6 +100,9 @@ class BiomassCrevassePipeline:
         own clear error if they're needed and missing.
 
         `gate_thresh`: overrides the constructor's `gate_thresh` for this call only.
+
+        `batch_size`: U-Net batch size; `None` (default) uses the segmenter's own default (8 for
+        PyTorch, 1 for ONNX -- batch 1 is the fastest on CPU).
 
         `unet_thresh`: if given, also returns a binarized `unet_mask` at `P >= unet_thresh`
         for the flagged tiles. Left `None` by default -- soft probability masks are the
@@ -107,7 +122,8 @@ class BiomassCrevassePipeline:
         idx = np.flatnonzero(gate_flag)
         if len(idx):
             db = 10 * np.log10(np.where(a[idx] > 0, a[idx], np.nan)).astype(np.float32)
-            unet_prob[idx] = self.segmenter.predict_proba(db, batch_size=batch_size)
+            unet_prob[idx] = self.segmenter.predict_proba(
+                db, **({} if batch_size is None else {"batch_size": batch_size}))
 
         unet_mask = None
         if unet_thresh is not None:

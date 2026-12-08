@@ -201,6 +201,34 @@ others' extra recall is still open. Not a claim that `0.02` is the "true" best m
 just the one with the least unverified upside baked into its number. Revisit if the
 open question above gets resolved either way.
 
+## CPU inference: `segment`, ONNX Runtime and `--onnx`
+
+The shipped default checkpoint has the aux noise decoder, and the old `predict_proba` ran it
+and threw the result away. `UNet.segment(x)` skips it: bit-identical probabilities, ~1.6x
+faster on CPU. `BiomassUNetSegmenter` now uses it (and takes `compile=True` for
+`torch.compile`, which did NOT help at 4 threads -- leave it off).
+
+For CPU-only / Lambda-style deployment there is an ONNX Runtime path that needs no torch at
+inference time (`src/crevasse/biomass/bio_unet_onnx.py`):
+
+```bash
+python -m crevasse.biomass.bio_unet_onnx export        # once, needs torch -> unet_seg.onnx + unet_seg.json
+crevasse-run-granule biomass --granule <dir> --max-tiles 200 --onnx --onnx-threads 4
+```
+
+`--onnx [MODEL.onnx]` and `--onnx-threads N` exist on `run_granule`, `export_geotiff` and
+`plot_granule`; in Python, `BiomassCrevassePipeline(onnx=True)` or `BiomassOnnxSegmenter(path)`.
+`unet_seg.json` holds `mu`/`sd`/channels (the model file is a plain network). The export is
+the segmentation decoder + sigmoid, opset 17, dynamic batch. `batch_size` defaults to 1 for ONNX
+(fastest on CPU).
+
+Measured on ONE machine (Apple M-series, 4 threads, 84 real gate-passed tiles of
+`..._DJT7YH`; Lambda cores will differ): U-Net 2.79 s/tile (old) -> 1.71 (`segment`) -> 0.80
+(ONNX); a 200-tile `pipeline.run` took 161 s on PyTorch and 83 s on ONNX. Output vs PyTorch:
+max |diff| 5e-6, 1 pixel in 22M flips at 0.5; the pinned control P4 passes with `--onnx`.
+ONNX peaks at ~0.5 GB for one tile (PyTorch ~2 GB). Re-run `export` whenever the default
+checkpoint changes -- the `.onnx` is a derived file, not a second source of truth.
+
 ## Reading any number from this pipeline honestly
 
 AlphaEarth's own precision/recall (~0.94 / ~0.42) sets a ceiling on what any IoU here can

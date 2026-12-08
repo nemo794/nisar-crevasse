@@ -1,0 +1,15 @@
+{
+  "mu": -15.553032451792998,
+  "sd": 9.60417721365791,
+  "channels": [
+    "HH",
+    "HV",
+    "VH",
+    "VV"
+  ],
+  "tile_size": 512,
+  "opset": 17,
+  "source_checkpoint": "models/biomass/unet/bio_unet_4ch_frangi_aux_nw0p02/unet_best",
+  "epoch": 175,
+  "val_iou": 0.24932549036675636
+}

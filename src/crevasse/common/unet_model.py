@@ -170,6 +170,21 @@ class UNet(nn.Module):
         noise_recon = self.outc_n(n)
         return logits, noise_recon
 
+    def segment(self, x):
+        """Segmentation logits only. Identical to `forward(x)` (or `forward(x)[0]` when
+        `aux_decoder=True`) but skips the noise decoder, which inference never uses: on the
+        shipped aux checkpoint that is ~38% of the forward cost, with bit-identical output."""
+        x1 = self.inc(x)
+        x2 = self.down1(x1)
+        x3 = self.down2(x2)
+        x4 = self.down3(x3)
+        x5 = self.down4(x4)
+        s = self.up1(x5, x4)
+        s = self.up2(s, x3)
+        s = self.up3(s, x2)
+        s = self.up4(s, x1)
+        return self.outc(s)
+
     def get_encoder_features(self, x):
         """Extract encoder features for pretraining."""
         x1 = self.inc(x)

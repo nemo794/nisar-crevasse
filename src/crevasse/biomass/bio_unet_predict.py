@@ -63,7 +63,7 @@ DEFAULT_CHECKPOINT = ROOT / "models" / "biomass" / "unet" / "bio_unet_4ch_frangi
 class BiomassUNetSegmenter:
     """The trained BIOMASS U-Net, scoring in-memory 4-pol dB tiles."""
 
-    def __init__(self, checkpoint=DEFAULT_CHECKPOINT, device=None, tile_size=512):
+    def __init__(self, checkpoint=DEFAULT_CHECKPOINT, device=None, tile_size=512, compile=False):
         self.device = (torch.device(device) if device is not None else
                        torch.device("cuda" if torch.cuda.is_available() else
                                    "mps" if torch.backends.mps.is_available() else "cpu"))
@@ -82,6 +82,13 @@ class BiomassUNetSegmenter:
         model.eval()
 
         self._model = model
+        # Inference runs the segmentation decoder only (`UNet.segment`): the noise decoder is
+        # never read here. `compile=True` additionally torch.compiles that (inductor, default
+        # mode): measured 1.26x on top on CPU after a ~35 s one-off compile, output within 2e-7.
+        # Off by default; the first call per input shape pays the compile.
+        self._forward = model.segment
+        if compile:
+            self._forward = torch.compile(model.segment)
         self.checkpoint = str(checkpoint)
         self.tile_size = int(tile_size)
         self.epoch = ck.get("epoch")
@@ -119,10 +126,7 @@ class BiomassUNetSegmenter:
             chunk = a[i:i + batch_size]
             pre = np.stack([normalize_stack(t, self.mu, self.sd) for t in chunk])
             x = torch.from_numpy(pre).to(self.device)
-            logits = self._model(x)
-            if isinstance(logits, tuple):
-                logits = logits[0]
-            probs = torch.sigmoid(logits).squeeze(1).cpu().numpy()
+            probs = torch.sigmoid(self._forward(x)).squeeze(1).cpu().numpy()
             out[i:i + batch_size] = probs
         return out
 

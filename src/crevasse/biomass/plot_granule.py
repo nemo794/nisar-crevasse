@@ -142,6 +142,13 @@ def main(argv=None):
                    help="passed to build_basemap; lower = sharper background but "
                         "slower and more memory")
     p.add_argument("--out", default=None)
+    p.add_argument("--onnx", nargs="?", const=True, default=None, metavar="MODEL.onnx",
+                   help="Run the U-Net with ONNX Runtime instead of PyTorch (CPU; ~1.4-2x faster, "
+                        "no torch needed at inference). With no value, uses unet_seg.onnx next to "
+                        "the default checkpoint; create it once with "
+                        "`python -m crevasse.biomass.bio_unet_onnx export`.")
+    p.add_argument("--onnx-threads", type=int, default=None,
+                   help="CPU threads for --onnx (default: all cores).")
     p.add_argument("--n-tiles", type=int, default=6,
                    help="how many individual tiles to show in the tile-grid figure. 0 "
                         "skips it.")
@@ -160,7 +167,8 @@ def main(argv=None):
     positions, x_m, y_m, inten = tile_granule(args.granule, max_tiles=max_tiles, seed=seed)
     print(f"Tiled {len(positions)} valid tiles")
 
-    pipe = BiomassCrevassePipeline(gate_method=args.gate_method, gate_thresh=args.gate_thresh)
+    pipe = BiomassCrevassePipeline(gate_method=args.gate_method, gate_thresh=args.gate_thresh,
+                                    onnx=args.onnx, onnx_threads=args.onnx_threads)
     out = pipe.run(inten, x_m=x_m, y_m=y_m)
     n_flagged = int(out.gate_flag.sum())
     print(f"Gate flagged {n_flagged}/{len(positions)} "

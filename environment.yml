@@ -39,6 +39,11 @@ dependencies:
       # PINNED to 2.5.1: PyTorch 2.14.0 causes segmentation faults on macOS ARM64.
       - torch==2.5.1
       - safetensors
+      # Optional, CPU/Lambda-style inference: `--onnx` on run_granule/export_geotiff/plot_granule
+      # (src/crevasse/biomass/bio_unet_onnx.py). Export needs torch; running needs only this.
+      - onnx
+      - onnxruntime
+      - onnxscript         # torch.onnx.export dependency in recent torch
       # >=2.0 REQUIRED -- the 1.x GaussNoise kwarg was `var_limit`; 2.x renamed it to
       # `std_range` and silently ignores unknown kwargs. Both U-Nets' *_check_labels.py
       # scripts assert no kwarg was dropped; run one after any env change.

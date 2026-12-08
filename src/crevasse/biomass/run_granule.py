@@ -166,6 +166,13 @@ def main(argv=None):
     p.add_argument("--unet-thresh", type=float, default=None,
                    help="If given, also emit a binary unet_mask at this cut.")
     p.add_argument("--out-npz", default=None)
+    p.add_argument("--onnx", nargs="?", const=True, default=None, metavar="MODEL.onnx",
+                   help="Run the U-Net with ONNX Runtime instead of PyTorch (CPU; ~1.4-2x faster, "
+                        "no torch needed at inference). With no value, uses unet_seg.onnx next to "
+                        "the default checkpoint; create it once with "
+                        "`python -m crevasse.biomass.bio_unet_onnx export`.")
+    p.add_argument("--onnx-threads", type=int, default=None,
+                   help="CPU threads for --onnx (default: all cores).")
     p.add_argument("--check", action="store_true",
                    help="Run the pinned control P4 (see docs/CONTRIBUTING.md) instead of "
                         "an arbitrary summary.")
@@ -198,7 +205,8 @@ def main(argv=None):
     print(f"Tiled  : {len(positions)} valid tiles "
           f"(of the {'full granule' if max_tiles is None else f'{max_tiles}-tile sample'})")
 
-    pipe = BiomassCrevassePipeline(gate_method=args.gate_method, gate_thresh=args.gate_thresh)
+    pipe = BiomassCrevassePipeline(gate_method=args.gate_method, gate_thresh=args.gate_thresh,
+                                    onnx=args.onnx, onnx_threads=args.onnx_threads)
     out = pipe.run(inten, x_m=x_m, y_m=y_m, unet_thresh=args.unet_thresh)
 
     n_scored = int(np.isfinite(out.gate_prob).sum())

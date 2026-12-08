@@ -94,7 +94,7 @@ from crevasse.common.cog_io import open_temp_tiff, finalize_cog
 def export_geotiffs(granule_dir, out_dir, max_tiles=None, batch_size=16,
                      gate_method="rf", gate_thresh=0.65, min_valid_frac=0.99,
                      crop_to_scanned=False, edge_margin=0,
-                     bedmap_mask=None, min_grounded=None):
+                     bedmap_mask=None, min_grounded=None, onnx=None, onnx_threads=None):
     """Stream a full (or capped) granule run to `gate_prob.tif` and `unet_prob.tif`
     under `out_dir`, both lined up with the granule's own grid. Returns the two output
     paths. See the module docstring for the write semantics, and for what
@@ -161,7 +161,8 @@ def export_geotiffs(granule_dir, out_dir, max_tiles=None, batch_size=16,
 
     gate_path = out_dir / "gate_prob.tif"
     unet_path = out_dir / "unet_prob.tif"
-    pipe = BiomassCrevassePipeline(gate_method=gate_method, gate_thresh=gate_thresh)
+    pipe = BiomassCrevassePipeline(gate_method=gate_method, gate_thresh=gate_thresh,
+                                    onnx=onnx, onnx_threads=onnx_threads)
 
     def _write_window(row, col, h, w_):
         """The (array slice, output Window) to actually write for a tile read at (row,
@@ -301,12 +302,20 @@ def main(argv=None):
                         "below this, before any gate/U-Net scoring -- e.g. 0.7 keeps "
                         "only tiles that are at least 70%% grounded ice. Off by default. "
                         "Requires --bedmap-mask.")
+    p.add_argument("--onnx", nargs="?", const=True, default=None, metavar="MODEL.onnx",
+                   help="Run the U-Net with ONNX Runtime instead of PyTorch (CPU; ~1.4-2x faster, "
+                        "no torch needed at inference). With no value, uses unet_seg.onnx next to "
+                        "the default checkpoint; create it once with "
+                        "`python -m crevasse.biomass.bio_unet_onnx export`.")
+    p.add_argument("--onnx-threads", type=int, default=None,
+                   help="CPU threads for --onnx (default: all cores).")
     args = p.parse_args(argv)
     export_geotiffs(args.granule, args.out_dir, max_tiles=args.max_tiles,
                      edge_margin=args.edge_margin,
                      batch_size=args.batch_size, gate_method=args.gate_method,
                      gate_thresh=args.gate_thresh, crop_to_scanned=args.crop_to_scanned,
-                     bedmap_mask=args.bedmap_mask, min_grounded=args.min_grounded)
+                     bedmap_mask=args.bedmap_mask, min_grounded=args.min_grounded,
+                     onnx=args.onnx, onnx_threads=args.onnx_threads)
 
 
 if __name__ == "__main__":
