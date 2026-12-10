@@ -29,9 +29,13 @@ buffered, not flushed, so that was wrong -- hence the temp-GeoTIFF-then-translat
                     valid-data check but were still inside the coarse prescan, and for
                     everywhere outside the scanned area entirely (see "NaN prefill"
                     below).
-    unet_prob.tif   the U-Net's real per-pixel probability, written only for tiles the
-                    gate flagged. NaN everywhere else: within the scanned area (gate said
-                    no, or the tile failed the valid-data check) and outside it.
+    unet_prob.tif   the U-Net's real per-pixel probability for tiles the gate flagged;
+                    0.0 for tiles the gate scored but did not flag (classified "not
+                    crevassed" -- the tile's own nodata pixels stay NaN). NaN for every
+                    tile no classification was made for: it failed the valid-data
+                    check, the gate could not score it (NaN gate_prob, e.g. a ragged
+                    edge tile), the grounded filter removed it, or it is outside the
+                    scanned area.
 
 Streams tile-by-tile via windowed writes -- nothing in this script holds more than
 `--batch-size` tiles in memory at once, so it runs on a laptop regardless of granule
@@ -50,7 +54,7 @@ NaN nodata -- confirmed 2026-09-23 on a full, uncropped export as a black ring o
 the white NaN ring around the scanned footprint. Both outputs are prefilled with NaN
 across their ENTIRE extent right after creation (`geotiff_crop.prefill_nan`), before any
 real or per-position write, so no block is ever left at GDAL's 0 default -- the area
-outside the scanned footprint reads back as genuine NaN, same as a gate-rejected tile.
+outside the scanned footprint reads back as genuine NaN, same as a dropped tile.
 
 `--crop-to-scanned` shrinks the output to the bounding box of the positions actually
 processed this run (still on the source grid, so it opens lined up the same way, just
@@ -86,7 +90,7 @@ from rasterio.windows import Window
 from crevasse.biomass.pipeline_predict import BiomassCrevassePipeline
 from crevasse.biomass.run_granule import _granule_paths, _coarse_valid_frac, POLS, T
 from crevasse.common.geotiff_crop import (crop_window, crop_transform, prefill_nan,
-                                           overlap_positions, center_crop)
+                                           overlap_positions, center_crop, gated_out_block)
 from crevasse.common.grounded_filter import grounded_vrt, filter_grounded, DEFAULT_BEDMAP_MASK
 from crevasse.common.cog_io import open_temp_tiff, finalize_cog
 
@@ -175,7 +179,7 @@ def export_geotiffs(granule_dir, out_dir, max_tiles=None, batch_size=16,
                 Window(out_col - col_off, out_row - row_off, right - left, bottom - top))
 
     srcs = {p: rasterio.open(paths[p]) for p in POLS}
-    n_scored = n_flagged = n_dropped = 0
+    n_scored = n_flagged = n_gated_zero = n_dropped = 0
     # Stream windowed writes to temporary tiled GeoTIFFs, then convert each to a COG in one
     # gdal_translate pass at the end -- see crevasse.common.cog_io for why writing the COG
     # directly (as this used to) OOMs on a full granule.
@@ -189,7 +193,7 @@ def export_geotiffs(granule_dir, out_dir, max_tiles=None, batch_size=16,
 
             for b0 in range(0, len(positions), batch_size):
                 batch_pos = positions[b0:b0 + batch_size]
-                tiles, kept_pos, x_m, y_m = [], [], [], []
+                tiles, kept_pos, x_m, y_m, valid = [], [], [], [], []
                 for row, col in batch_pos:
                     w = Window(col, row, min(T, width - col), min(T, height - row))
                     (rs, cs), lw = _write_window(row, col, w.height, w.width)
@@ -210,6 +214,7 @@ def export_geotiffs(granule_dir, out_dir, max_tiles=None, batch_size=16,
                         continue
                     bounds = srcs["HH"].window_bounds(w)
                     tiles.append(arr)
+                    valid.append(np.isfinite(arr).all(axis=0))
                     kept_pos.append((row, col))
                     x_m.append(float(bounds[0]))
                     y_m.append(float(bounds[3]))
@@ -234,13 +239,19 @@ def export_geotiffs(granule_dir, out_dir, max_tiles=None, batch_size=16,
                         if out.gate_flag[i]:
                             p = out.unet_prob[i, :w.height, :w.width][rs, cs].astype(np.float32)
                             dst_unet.write(p, 1, window=lw)
+                        elif np.isfinite(out.gate_prob[i]):
+                            # gate said "not crevassed": a real 0, not "unclassified"
+                            n_gated_zero += 1
+                            v = valid[i][rs, cs]
+                            dst_unet.write(gated_out_block(v), 1, window=lw)
                         else:
                             nan_block = np.full((lw.height, lw.width), np.nan, dtype=np.float32)
                             dst_unet.write(nan_block, 1, window=lw)
 
                 done = min(b0 + batch_size, len(positions))
                 print(f"  {done}/{len(positions)} candidates  "
-                      f"({n_scored} scored, {n_flagged} flagged, {n_dropped} dropped)",
+                      f"({n_scored} scored, {n_flagged} flagged, "
+                      f"{n_gated_zero} gated out, {n_dropped} dropped)",
                       end="\r")
     finally:
         for s in srcs.values():
@@ -255,8 +266,8 @@ def export_geotiffs(granule_dir, out_dir, max_tiles=None, batch_size=16,
     finalize_cog(unet_temp, unet_path)
 
     print()
-    print(f"Done: {n_scored} scored, {n_flagged} flagged, {n_dropped} dropped "
-          f"(<{min_valid_frac} valid)")
+    print(f"Done: {n_scored} scored, {n_flagged} flagged, {n_gated_zero} gated out "
+          f"(written as 0), {n_dropped} dropped (<{min_valid_frac} valid)")
     print(f"Wrote {gate_path}")
     print(f"Wrote {unet_path}")
     return gate_path, unet_path

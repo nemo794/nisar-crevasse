@@ -48,7 +48,12 @@ open lined up in QGIS or any GIS tool with no separate georeferencing step:
 - **`gate_prob.tif`** — the gate's output: each tile's scalar `P(crevasse)`, broadcast
   flat over its whole footprint.
 - **`unet_prob.tif`** — the crevasse segmentation: the U-Net's real per-pixel
-  `P(crevasse)`, written only for tiles the gate flagged; `NaN` everywhere else.
+  `P(crevasse)` for tiles the gate flagged, and `0.0` for tiles the gate scored but did
+  not flag (classified "not crevassed"; the tile's own nodata pixels stay `NaN`). `NaN`
+  is reserved for tiles no classification was made for: dropped by the valid-data check,
+  unscoreable by the gate, removed by `--min-grounded`, or outside the scanned swath.
+  (The in-memory `out.unet_prob` above still uses `NaN` for gate-rejected tiles; the 0
+  fill happens only in the exported COG.)
 
 Both are continuous probabilities, not binary masks (see each sensor's
 `export_geotiff.py` docstring for why).

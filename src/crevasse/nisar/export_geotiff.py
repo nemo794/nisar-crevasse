@@ -27,9 +27,12 @@ buffered, not flushed, so that was wrong -- hence the temp-GeoTIFF-then-translat
                     tile"). NaN for tiles `read_amp` dropped (<50% valid) but still
                     inside the scanned swath, and for everywhere outside the scanned
                     swath entirely (see "NaN prefill" below).
-    unet_prob.tif   the U-Net's real per-pixel probability, written only for tiles the
-                    gate flagged. NaN everywhere else: within the scanned swath (gate
-                    said no, or `read_amp` dropped it) and outside it.
+    unet_prob.tif   the U-Net's real per-pixel probability for tiles the gate flagged;
+                    0.0 for tiles the gate scored but did not flag (classified "not
+                    crevassed" -- the tile's own nodata pixels stay NaN). NaN for every
+                    tile no classification was made for: `read_amp` dropped it (<50%
+                    valid), the gate could not score it (NaN gate_prob), the grounded
+                    filter removed it, or it is outside the scanned swath.
 
 Streams tile-by-tile via windowed writes -- nothing in this script holds more than
 `--batch-size` tiles in memory at once, so it runs on a laptop regardless of granule
@@ -87,7 +90,7 @@ import crevasse.nisar.train_gate_classifier as T
 from crevasse.nisar.find_data_swath import find_data_bounds, get_valid_tile_positions
 from crevasse.nisar.pipeline_predict import CrevassePipeline
 from crevasse.common.geotiff_crop import (crop_window, crop_transform, prefill_nan,
-                                           overlap_positions, center_crop)
+                                           overlap_positions, center_crop, gated_out_block)
 from crevasse.common.grounded_filter import grounded_vrt, filter_grounded, DEFAULT_BEDMAP_MASK
 from crevasse.common.cog_io import open_temp_tiff, finalize_cog
 
@@ -176,7 +179,7 @@ def export_geotiffs(granule_path, out_dir, max_tiles=None, batch_size=16,
             return ((slice(top, bottom), slice(left, right)),
                     Window(out_col - col_off, out_row - row_off, right - left, bottom - top))
 
-        n_scored = n_flagged = n_dropped = 0
+        n_scored = n_flagged = n_gated_zero = n_dropped = 0
         # Stream windowed writes to temporary tiled GeoTIFFs, then convert each to a COG in
         # one gdal_translate pass at the end -- see crevasse.common.cog_io for why writing
         # the COG directly (as this used to) OOMs on a full swath.
@@ -189,7 +192,7 @@ def export_geotiffs(granule_path, out_dir, max_tiles=None, batch_size=16,
 
             for b0 in range(0, len(positions), batch_size):
                 batch_pos = positions[b0:b0 + batch_size]
-                tiles, kept_pos = [], []
+                tiles, kept_pos, valid = [], [], []
                 for row, col in batch_pos:
                     t = T.read_amp(src, row, col)
                     w = Window(col, row, min(step, src.width - col),
@@ -201,6 +204,7 @@ def export_geotiffs(granule_path, out_dir, max_tiles=None, batch_size=16,
                         dst_gate.write(nan_block, 1, window=lw)
                         dst_unet.write(nan_block, 1, window=lw)
                         continue
+                    valid.append(np.isfinite(t))
                     tiles.append(np.nan_to_num(t, nan=0.0).astype(np.float32))
                     kept_pos.append((row, col))
 
@@ -221,6 +225,11 @@ def export_geotiffs(granule_path, out_dir, max_tiles=None, batch_size=16,
                         if out.gate_flag[i]:
                             p = out.unet_prob[i].astype(np.float32)[:w.height, :w.width][rs, cs]
                             dst_unet.write(p, 1, window=lw)
+                        elif np.isfinite(out.gate_prob[i]):
+                            # gate said "not crevassed": a real 0, not "unclassified"
+                            n_gated_zero += 1
+                            v = valid[i][:w.height, :w.width][rs, cs]
+                            dst_unet.write(gated_out_block(v), 1, window=lw)
                         else:
                             nan_block = np.full((lw.height, lw.width), np.nan,
                                                  dtype=np.float32)
@@ -228,7 +237,8 @@ def export_geotiffs(granule_path, out_dir, max_tiles=None, batch_size=16,
 
                 done = min(b0 + batch_size, len(positions))
                 print(f"  {done}/{len(positions)} candidates  "
-                      f"({n_scored} scored, {n_flagged} flagged, {n_dropped} dropped)",
+                      f"({n_scored} scored, {n_flagged} flagged, "
+                      f"{n_gated_zero} gated out, {n_dropped} dropped)",
                       end="\r")
 
         # Datasets are closed (temp tiled GeoTIFFs fully written); convert each to a COG,
@@ -240,8 +250,8 @@ def export_geotiffs(granule_path, out_dir, max_tiles=None, batch_size=16,
         finalize_cog(unet_temp, unet_path)
 
     print()
-    print(f"Done: {n_scored} scored, {n_flagged} flagged, {n_dropped} dropped "
-          f"(<50% valid)")
+    print(f"Done: {n_scored} scored, {n_flagged} flagged, {n_gated_zero} gated out "
+          f"(written as 0), {n_dropped} dropped (<50% valid)")
     print(f"Wrote {gate_path}")
     print(f"Wrote {unet_path}")
     return gate_path, unet_path

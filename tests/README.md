@@ -22,6 +22,10 @@ what a real tile looks like, and doesn't need one to check:
   `unet_prob >= thresh`) using synthetic degenerate (all-zero / all-NaN) tiles -- the
   same "unscoreable tile" case each sensor's own pinned P2 control already checks
   against a real granule, exercised here without needing one.
+- `test_export_gated_zero.py` -- each sensor's `export_geotiff.py` `unet_prob.tif`
+  write semantics: gate-rejected tiles come out 0.0 (NaN only on their own nodata
+  pixels), while dropped / unscoreable / unvisited tiles stay NaN. Uses a stub pipeline
+  and a synthetic GeoTIFF, so it loads no models.
 - `test_unet_shape_validation.py` -- `UNetSegmenter`/`BiomassUNetSegmenter`'s
   `(N, 1, 512, 512)` / `(N, 4, 512, 512)` input contract and its guard rails (wrong
   channel count, wrong tile size, negative/dB-not-linear values).
