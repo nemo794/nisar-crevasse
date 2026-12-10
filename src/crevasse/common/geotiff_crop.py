@@ -31,6 +31,12 @@ that gap by writing NaN across the ENTIRE output extent once, up front, before a
 or per-position NaN write -- so every block gets written at least once regardless of
 whether a later step ever revisits it. Streamed in row-strips so it stays memory-bounded
 on a full-size granule.
+
+`gated_out_block`: a tile the gate scored but did NOT flag was still classified -- as
+"not crevassed" -- so its `unet_prob` footprint is a real 0.0, not NaN. NaN is reserved
+for "no classification was made": positions never visited (outside the swath, grounded-
+filtered), tiles dropped by the valid-data check before the gate, tiles the gate could
+not score (NaN `gate_prob`), and the tile's own nodata pixels.
 """
 import numpy as np
 from rasterio.windows import Window
@@ -47,6 +53,12 @@ def prefill_nan(dst, chunk_rows=2048):
         block = np.full((h, dst.width), np.nan, dtype=np.float32)
         dst.write(block, 1, window=Window(0, row, dst.width, h))
         row += h
+
+
+def gated_out_block(valid):
+    """`unet_prob` block for a tile the gate scored but did not flag: 0.0 on pixels whose
+    input was valid, NaN on the tile's own nodata pixels -- see the module docstring."""
+    return np.where(valid, 0.0, np.nan).astype(np.float32)
 
 
 def crop_window(positions, step, src_width, src_height):
