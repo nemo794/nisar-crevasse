@@ -134,7 +134,29 @@ crevasse-export-geotiff biomass \
 crevasse-export-geotiff biomass \
     --granule /path/to/BIO_S2_SCS__..._DJT7YH \
     --out-dir data/export_biomass                     # the full granule -- slow, see below
+
+crevasse-export-geotiff biomass \
+    --granule /path/to/BIO_S1_SCS__..._DU3PLT \
+    --out-dir data/export_biomass --edge-margin 64 \
+    --bedmap-mask --min-grounded 0.95 \
+    --gate-bundle data/biomass/gate/work/frozen/bio_gate_b2ae.joblib \
+    --gate-rank 0.5                                   # off-track granules: see below
 ```
+
+**BIOMASS on other tracks.** The shipped gate's score scale shifts with track. At the default
+`--gate-thresh 0.65` it flags 0% of grounded Brunt and Larsen tiles, so the U-Net never runs
+there. `--gate-rank 0.5` instead flags the top half of the granule's grounded tiles. It
+scores the gate on every tile first, then runs the U-Net on the flagged ones. It requires
+`--bedmap-mask --min-grounded` and is not combinable with `--max-tiles`.
+
+`--gate-bundle` selects the 20-feature gate, which drops the texture features that break
+off-track. At `--gate-rank 0.5` it passed a pre-registered, one-time check on Brunt:
+47/60 crevassed grounded tiles, both crevasse fields at ≥ 0.74 recall. See
+`data/biomass/gate/reports/brunt_gate_check_plan.md`.
+
+Both flags are off by default, so existing commands are unchanged. Neither has been tested
+for false alarms (Brunt has 2 crevasse-free grounded tiles), and the bundle lives under
+`data/`, not `models/`, while it is provisional.
 
 Equivalent to calling `python src/crevasse/nisar/export_geotiff.py ...` /
 `python src/crevasse/biomass/export_geotiff.py ...` directly — the console script is a
