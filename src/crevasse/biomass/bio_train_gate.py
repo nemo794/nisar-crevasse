@@ -75,6 +75,135 @@ def rf(seed=0):
         class_weight="balanced_subsample", n_jobs=-1, random_state=seed)
 
 
+# Feature subsets for --feature-set. The acf*/grad* family is measured along FIXED image
+# diagonals (45/135 deg), which only line up with BIOMASS's elongated PSF on the track the
+# gate was trained on. Rotating held-out Thwaites tiles 90 deg drops the all38 gate's median
+# P from 0.64 to 0.42 and its pass rate at 0.65 from 49% to 3% on identical ground and labels,
+# the same collapse seen on Larsen and Brunt; radiometry20 is exactly rotation-invariant.
+TEXTURE_PREFIXES = ("acf", "grad")
+FEATURE_SETS = ("all38", "radiometry20", "ratio_only")
+
+# Hand labels are never applied to these. Brunt is the held-out U-Net test region; the gate
+# decides which tiles the U-Net sees, so any gate trained or tuned on it leaks into that test.
+FORBIDDEN_GRANULE_IDS = ("DU3PLT",)
+
+
+def select_features(names, feature_set):
+    """Column indices into the 38-feature table for one --feature-set."""
+    if feature_set == "all38":
+        return list(range(len(names)))
+    if feature_set == "radiometry20":
+        return [i for i, n in enumerate(names) if not n.startswith(TEXTURE_PREFIXES)]
+    if feature_set == "ratio_only":
+        return [names.index("ratio_dB")]
+    raise ValueError(f"unknown feature set {feature_set!r}; expected one of {FEATURE_SETS}")
+
+
+def ground_key(x_m, y_m):
+    """One key per 512 px tile of GROUND, shared by every repeat pass over it. BIOMASS
+    granules here sit on exact 2560 m multiples (docs/GATE_DATA.md), so the top-left corner
+    identifies the ground, not the acquisition."""
+    return np.round(np.asarray(x_m) / (T * PX_M)).astype(np.int64) * 1_000_000 + \
+        np.round(np.asarray(y_m) / (T * PX_M)).astype(np.int64)
+
+
+def apply_extra_labels(y, keep, d, csv_paths, by_ground=True, lines_override_pos_only=True):
+    """Merge hand-label CSVs (bio_hand_labels.py output) into the AlphaEarth labels.
+
+    Rows are matched on GROUND (tile corner), so a label drawn on one granule also lands on
+    every repeat pass over the same ground -- deliberate: the ground is what was labelled,
+    and the buffered folds split on map coordinates, so the copies cannot straddle a fold.
+    With by_ground=False only the exact (granule, row, col) is relabelled.
+
+    Precedence, per tile:
+      hand_poly crevasse/none  overrides AlphaEarth, including AlphaEarth-ambiguous tiles
+      hand_line crevasse       overrides only an AlphaEarth negative or ambiguous tile
+      hand ambiguous           drops the tile (it was looked at and could not be settled)
+    Two hand labels that disagree on the same ground drop the tile rather than pick one.
+
+    Returns (y, keep, source, report) over ALL table rows; `source` is
+    "alphaearth" / "hand_poly" / "hand_line" / "" (unused row).
+    """
+    import pandas as pd
+
+    n = len(d["x_m"])
+    y_all = np.zeros(n, bool)
+    y_all[keep] = y
+    keep = keep.copy()
+    source = np.where(keep, "alphaearth", "").astype(object)
+
+    hand = pd.concat([pd.read_csv(p) for p in csv_paths], ignore_index=True)
+    bad = hand["granule"].astype(str).apply(lambda g: any(f in g for f in FORBIDDEN_GRANULE_IDS))
+    if bad.any():
+        raise SystemExit(f"refusing hand labels on a held-out granule: "
+                         f"{sorted(set(hand.loc[bad, 'granule']))}")
+
+    hk = ground_key(hand["x_m"], hand["y_m"]) if by_ground else None
+    gran = d["granule"].astype(str)
+    rows_by = {}
+    if by_ground:
+        tk = ground_key(d["x_m"], d["y_m"])
+        for i, k in enumerate(tk):
+            rows_by.setdefault(int(k), []).append(i)
+    else:
+        for i, (g, r, c) in enumerate(zip(gran, d["row"], d["col"])):
+            rows_by[(g, int(r), int(c))] = [i]
+
+    # resolve hand labels per tile key first, so two hand sources can veto each other
+    want = {}
+    for j, h in hand.iterrows():
+        key = int(hk[j]) if by_ground else (str(h["granule"]), int(h["row"]), int(h["col"]))
+        lab, src = h["label"], h["label_source"]
+        prev = want.get(key)
+        if prev is None:
+            want[key] = (lab, src)
+        elif prev != "conflict" and prev[0] != lab and "ambiguous" not in (prev[0], lab):
+            want[key] = "conflict"
+        elif prev != "conflict" and lab == "ambiguous":
+            want[key] = (lab, src)
+
+    report = dict(hand_rows=int(len(hand)), matched_tiles=0, unmatched_keys=0,
+                  hand_conflicts=0, flipped_neg_to_pos=0, flipped_pos_to_neg=0,
+                  added_from_ambiguous=0, dropped_ambiguous=0, line_skipped_alphaearth_pos=0,
+                  unchanged=0)
+    for key, w in want.items():
+        idx = rows_by.get(key, [])
+        if not idx:
+            report["unmatched_keys"] += 1
+            continue
+        if w == "conflict":
+            report["hand_conflicts"] += 1
+            keep[idx] = False
+            source[idx] = ""
+            continue
+        lab, src = w
+        for i in idx:
+            report["matched_tiles"] += 1
+            was_kept, was_pos = bool(keep[i]), bool(y_all[i])
+            if lab == "ambiguous":
+                if was_kept:
+                    report["dropped_ambiguous"] += 1
+                keep[i] = False
+                source[i] = ""
+                continue
+            new_pos = lab == "crevasse"
+            if src == "hand_line" and lines_override_pos_only and was_kept and was_pos:
+                report["line_skipped_alphaearth_pos"] += 1
+                continue
+            if not np.isfinite(d["X"][i]).all():
+                continue
+            if not was_kept:
+                report["added_from_ambiguous"] += 1
+            elif was_pos and not new_pos:
+                report["flipped_pos_to_neg"] += 1
+            elif new_pos and not was_pos:
+                report["flipped_neg_to_pos"] += 1
+            else:
+                report["unchanged"] += 1
+            keep[i], y_all[i], source[i] = True, new_pos, src
+    return y_all[keep], keep, source, report
+
+
 def cv_scores(X, y, groups, names, xy):
     """Out-of-fold predictions for the model and for the (x,y)-only control."""
     oof = np.full(len(y), np.nan)
@@ -109,6 +238,19 @@ def main():
     ap.add_argument("--buffer-tiles", type=int, default=16,
                     help="buffer width in tiles withheld from training; 16 = 41 km")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(ROOT))), "models", "biomass", "gate", f"bio_gate_t{T}.joblib"))
+    ap.add_argument("--feature-set", choices=FEATURE_SETS, default="all38",
+                    help="all38 reproduces the shipped gate; radiometry20 drops the fixed-"
+                         "diagonal texture family that breaks on other tracks; ratio_only "
+                         "is the single-feature control")
+    ap.add_argument("--extra-labels", nargs="+", default=None,
+                    help="bio_hand_labels.py CSVs; hand labels override AlphaEarth (see "
+                         "apply_extra_labels for the precedence rules)")
+    ap.add_argument("--extra-labels-exact", action="store_true",
+                    help="relabel only the exact (granule,row,col), not every repeat pass "
+                         "over the same ground")
+    ap.add_argument("--seed", type=int, default=0,
+                    help="seed for the SHIPPED forest only; the buffered evaluation stays "
+                         "on bio_gate_controls.rf seeds 0/1 so quoted numbers reproduce")
     args = ap.parse_args()
 
     d = np.load(args.features, allow_pickle=True)
@@ -117,7 +259,19 @@ def main():
     keep = d["aoi_inbox"] & ((ap_ >= args.pos_thresh) | (ap_ <= args.neg_thresh))
     keep &= np.isfinite(X).all(axis=1)
     y = ap_[keep] >= args.pos_thresh
-    X = X[keep]
+    source = np.where(keep, "alphaearth", "").astype(object)
+    extra_report = None
+    if args.extra_labels:
+        y, keep, source, extra_report = apply_extra_labels(
+            y, keep, d, args.extra_labels, by_ground=not args.extra_labels_exact)
+        print("extra labels: " + ", ".join(f"{k} {v}" for k, v in extra_report.items()))
+    if any(any(f in str(g) for f in FORBIDDEN_GRANULE_IDS) for g in d["granule"][keep]):
+        raise SystemExit(f"refusing to train on a held-out granule ({FORBIDDEN_GRANULE_IDS})")
+    source = source[keep]
+    cols = select_features(names, args.feature_set)
+    names = [names[i] for i in cols]
+    X = X[keep][:, cols]
+    print(f"feature set {args.feature_set}: {len(names)} features")
     xm, ym = d["x_m"][keep], d["y_m"][keep]
     foot, gran = d["foot"][keep], d["granule"][keep]
     xy = np.c_[xm, ym].astype(np.float32)
@@ -127,6 +281,8 @@ def main():
           f"{((ap_ > args.neg_thresh) & (ap_ < args.pos_thresh)).sum()} ambiguous")
     print("footprints: " + ", ".join(f"{f}={int((foot==f).sum())}"
                                      for f in sorted(set(foot))))
+
+    print("labels: " + ", ".join(f"{s}={int((source == s).sum())}" for s in sorted(set(source))))
 
     print("\n--- baselines that have to be beaten ---")
     ri = names.index("ratio_dB")
@@ -177,6 +333,9 @@ def main():
     oof_b = np.full(len(y), np.nan)
     oxy_b = np.full(len(y), np.nan)
     for te, tr in folds:
+        # with --extra-labels, hand-labelled tiles ARE scored here, so these are labels-in,
+        # labels-out numbers; the held-out comparison against hand labels is a separate
+        # script (data/biomass/gate/work), not this table
         oof_b[te] = rf_eval().fit(X[tr], y[tr]).predict_proba(X[te])[:, 1]
         oxy_b[te] = rf_eval(1).fit(xy[tr], y[tr]).predict_proba(xy[te])[:, 1]
     mb = np.isfinite(oof_b)
@@ -235,13 +394,13 @@ def main():
           "  shipped, and the bundle carries no `thresh` key. See docs/RESULTS.md.")
 
     print("\n--- feature importance (full-data fit) ---")
-    final = rf().fit(X, y)
+    final = rf(args.seed).fit(X, y)
     imp = final.feature_importances_
     order = np.argsort(imp)[::-1]
     for i in order[:12]:
         print(f"  {names[i]:>18} {imp[i]:.4f}")
     tex = [i for i, n in enumerate(names)
-           if n.startswith(("acf", "grad"))]
+           if n.startswith(TEXTURE_PREFIXES)]
     print(f"\n  PSF-axis texture features are {len(tex)}/{len(names)} of the set and "
           f"carry {imp[tex].sum():.3f} of total importance")
     print("  (isotropic texture scored at chance on the pilot; this is the check on "
@@ -261,6 +420,10 @@ def main():
         pos_thresh=args.pos_thresh, neg_thresh=args.neg_thresh,
         sensor="BIOMASS_P_band_quadpol",
         n_train=int(len(y)), base_rate=float(y.mean()),
+        feature_set=args.feature_set, seed=args.seed,
+        label_sources={s: int((source == s).sum()) for s in sorted(set(source))},
+        extra_labels=[os.path.basename(p) for p in (args.extra_labels or [])],
+        extra_labels_report=extra_report,
         # granule IDs are derived from filenames upstream and one of them used to keep a
         # stray '.tif'; strip it here so a downstream string match cannot miss that granule.
         trained_granules=sorted({str(g).replace(".tif", "") for g in gran.tolist()}),
