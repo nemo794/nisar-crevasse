@@ -75,6 +75,23 @@ ocean tiles up front rather than letting the gate see and score them. See
 rather than a separate precomputed context grid. Off by default: pass `--bedmap-mask`
 with no value to use the bundled `models/bedmap3_mask.tif`, a path to use your own, or
 omit it entirely to skip grounded filtering. Both flags are required together.
+
+With both `--edge-margin` and `--min-grounded`, the grounded filter is applied AGAIN to
+the overlapping grid. `--edge-margin` rebuilds its grid over the bounding box of the
+kept tiles, and that box takes back whatever floating ice, rock or ocean lies between
+scattered grounded tiles -- measured 2026-12-11 before this fix, 28% (Brunt DU3PLT) and
+40% (Larsen DU5OBE) of the scored area was not grounded, against under 1% with the
+filter alone. A kept tile whose overlapping neighbour was dropped writes its own margin
+on that side, so the dropped neighbour leaves no NaN seam inside grounded ground.
+
+`--gate-rank FRAC` (with `--bedmap-mask --min-grounded`) flags the top FRAC of the
+granule's grounded tiles by gate score, instead of a fixed `--gate-thresh`. The gate's
+score scale shifts with track, so a fixed cut skips whole granules: the shipped gate at
+0.65 flags 0% of grounded Brunt and Larsen. It runs as two passes, gate on every tile
+first, then the U-Net on the flagged ones. `gate_prob.tif` still holds the raw gate score.
+`--gate-bundle` selects a different RF bundle, e.g. the 20-feature gate checked at
+`--gate-rank 0.5` in data/biomass/gate/reports/brunt_gate_check_plan.md. Both are off by
+default, so existing commands are unchanged.
 """
 import argparse
 from pathlib import Path
@@ -83,7 +100,7 @@ import numpy as np
 import rasterio
 from rasterio.windows import Window
 
-from crevasse.biomass.pipeline_predict import BiomassCrevassePipeline
+from crevasse.biomass.pipeline_predict import BiomassCrevassePipeline, rank_flags
 from crevasse.biomass.run_granule import _granule_paths, _coarse_valid_frac, POLS, T
 from crevasse.common.geotiff_crop import (crop_window, crop_transform, prefill_nan,
                                            overlap_positions, center_crop)
@@ -91,27 +108,22 @@ from crevasse.common.grounded_filter import grounded_vrt, filter_grounded, DEFAU
 from crevasse.common.cog_io import open_temp_tiff, finalize_cog
 
 
-def export_geotiffs(granule_dir, out_dir, max_tiles=None, batch_size=16,
-                     gate_method="rf", gate_thresh=0.65, min_valid_frac=0.99,
-                     crop_to_scanned=False, edge_margin=0,
-                     bedmap_mask=None, min_grounded=None, onnx=None, onnx_threads=None):
-    """Stream a full (or capped) granule run to `gate_prob.tif` and `unet_prob.tif`
-    under `out_dir`, both lined up with the granule's own grid. Returns the two output
-    paths. See the module docstring for the write semantics, and for what
-    `crop_to_scanned`/`edge_margin` change."""
-    if crop_to_scanned and edge_margin:
-        raise ValueError("--crop-to-scanned and --edge-margin are not supported together yet")
-    if bool(bedmap_mask) != (min_grounded is not None):
-        raise ValueError("--bedmap-mask and --min-grounded must be given together")
-    out_dir = Path(out_dir)
-    paths = _granule_paths(granule_dir)
+def select_positions(paths, edge_margin=0, bedmap_mask=None, min_grounded=None,
+                     min_valid_frac=0.99):
+    """Tile anchor positions to score, before any read at native resolution.
 
+    Returns `(positions, stride, area_row0, area_col0, present)`. `present` is the set of
+    overlapping positions that survived the grounded re-filter (None unless both
+    `edge_margin` and `bedmap_mask` are on); `write_window` uses it to stop a kept tile
+    trimming a margin that no dropped neighbour will cover."""
     with rasterio.open(paths["HH"]) as src:
-        profile = src.profile
         shape_full = src.shape
         width, height = src.width, src.height
         src_transform = src.transform
         src_crs = src.crs
+
+    def tile_wh(row, col):
+        return min(T, width - col), min(T, height - row)
 
     vf = _coarse_valid_frac(paths, shape_full)
     cand = np.argwhere(vf >= min_valid_frac)
@@ -120,15 +132,13 @@ def export_geotiffs(granule_dir, out_dir, max_tiles=None, batch_size=16,
     if bedmap_mask:
         with grounded_vrt(bedmap_mask, src_crs, src_transform, width, height) as gvrt:
             before = len(positions)
-            positions = filter_grounded(
-                gvrt, positions,
-                lambda row, col: (min(T, width - col), min(T, height - row)),
-                width, height, min_grounded)
+            positions = filter_grounded(gvrt, positions, tile_wh, width, height, min_grounded)
         print(f"--min-grounded {min_grounded}: kept {len(positions)} of {before} "
               f"candidate positions")
 
     stride = T
     area_row0 = area_col0 = 0
+    present = None
     if edge_margin and positions:
         stride = T - 2 * edge_margin
         if stride <= 0:
@@ -140,6 +150,122 @@ def export_geotiffs(granule_dir, out_dir, max_tiles=None, batch_size=16,
         print(f"--edge-margin {edge_margin}: rescoring on a {stride}px-stride "
               f"overlapping grid ({len(positions)} positions) within the "
               f"{bb.width}x{bb.height} px valid-data bounding box")
+        if bedmap_mask:
+            # the bounding box re-admits whatever lies between grounded tiles, so the
+            # overlapping grid gets the same per-tile test the coarse grid had
+            with grounded_vrt(bedmap_mask, src_crs, src_transform, width, height) as gvrt:
+                before = len(positions)
+                positions = filter_grounded(gvrt, positions, tile_wh, width, height,
+                                            min_grounded)
+            present = set(positions)
+            print(f"--min-grounded {min_grounded} on the overlapping grid: kept "
+                  f"{len(positions)} of {before} positions")
+    return positions, stride, area_row0, area_col0, present
+
+
+def write_window(row, col, h, w_, edge_margin, area_row0, area_col0, stride,
+                 present=None, row_off=0, col_off=0):
+    """The (array slice, output Window) to actually write for a tile read at (row, col)
+    with shape (h, w_) -- the full tile unless --edge-margin trims it to its center (see
+    center_crop's own docstring for the true-boundary exception). With `present`, a side
+    whose overlapping neighbour is not in `present` keeps its margin: that neighbour was
+    dropped by the grounded re-filter and will never write the strip."""
+    if not edge_margin:
+        return (slice(0, h), slice(0, w_)), Window(col - col_off, row - row_off, w_, h)
+    (top, left, bottom, right), _ = center_crop(row, col, h, w_, edge_margin,
+                                                area_row0, area_col0)
+    if present is not None:
+        if (row - stride, col) not in present:
+            top = 0
+        if (row + stride, col) not in present:
+            bottom = h
+        if (row, col - stride) not in present:
+            left = 0
+        if (row, col + stride) not in present:
+            right = w_
+    return ((slice(top, bottom), slice(left, right)),
+            Window(col + left - col_off, row + top - row_off, right - left, bottom - top))
+
+
+def read_tile(srcs, row, col, width, height, min_valid_frac):
+    """(4, h, w) float32 linear intensity for the tile at (row, col), nodata as NaN, or
+    None if any polarisation is below `min_valid_frac` valid."""
+    w = Window(col, row, min(T, width - col), min(T, height - row))
+    arr = np.full((len(POLS), w.height, w.width), np.nan, dtype=np.float32)
+    for pi, p in enumerate(POLS):
+        a = srcs[p].read(1, window=w).astype(np.float32)
+        a = np.where(a > 0, a, np.nan)
+        if np.isfinite(a).mean() < min_valid_frac:
+            return None
+        arr[pi] = a
+    return arr
+
+
+def gate_first_pass(srcs, positions, width, height, min_valid_frac, gate, gate_method,
+                    gate_rank, batch_size=64):
+    """Score the gate on EVERY position before any U-Net call, then flag the top
+    `gate_rank` fraction of the scoreable ones. Returns {(row, col): (prob, flag)}.
+    Gate features need one tile read per position, so this costs minutes on a full
+    granule against hours of U-Net time."""
+    pos_ok, probs = [], []
+    for b0 in range(0, len(positions), batch_size):
+        batch, xs, ys, keep = [], [], [], []
+        for row, col in positions[b0:b0 + batch_size]:
+            arr = read_tile(srcs, row, col, width, height, min_valid_frac)
+            if arr is None:
+                continue
+            pad = np.full((len(POLS), T, T), np.nan, dtype=np.float32)
+            pad[:, :arr.shape[1], :arr.shape[2]] = arr
+            bounds = srcs["HH"].window_bounds(Window(col, row, arr.shape[2], arr.shape[1]))
+            batch.append(pad); xs.append(float(bounds[0])); ys.append(float(bounds[3]))
+            keep.append((row, col))
+        if batch:
+            p = gate.predict_proba(np.stack(batch), np.array(xs), np.array(ys),
+                                   method=gate_method)[gate_method]
+            pos_ok += keep
+            probs.append(np.asarray(p, np.float32))
+        print(f"  gate pass: {min(b0 + batch_size, len(positions))}/{len(positions)}", end="\r")
+    print()
+    prob = np.concatenate(probs) if probs else np.zeros(0, np.float32)
+    flag = rank_flags(prob, gate_rank)
+    print(f"--gate-rank {gate_rank}: flagged {int(flag.sum())} of {int(np.isfinite(prob).sum())} "
+          f"scoreable positions (cut at P = "
+          f"{float(np.min(prob[flag])) if flag.any() else float('nan'):.3f})")
+    return {rc: (float(p), bool(f)) for rc, p, f in zip(pos_ok, prob, flag)}
+
+
+def export_geotiffs(granule_dir, out_dir, max_tiles=None, batch_size=16,
+                     gate_method="rf", gate_thresh=0.65, min_valid_frac=0.99,
+                     crop_to_scanned=False, edge_margin=0,
+                     bedmap_mask=None, min_grounded=None, onnx=None, onnx_threads=None,
+                     gate_bundle=None, gate_rank=None):
+    """Stream a full (or capped) granule run to `gate_prob.tif` and `unet_prob.tif`
+    under `out_dir`, both lined up with the granule's own grid. Returns the two output
+    paths. See the module docstring for the write semantics, and for what
+    `crop_to_scanned`/`edge_margin` change. `gate_bundle` loads a different RF bundle;
+    `gate_rank` replaces `gate_thresh` with a per-granule rank cutoff (two passes)."""
+    if crop_to_scanned and edge_margin:
+        raise ValueError("--crop-to-scanned and --edge-margin are not supported together yet")
+    if bool(bedmap_mask) != (min_grounded is not None):
+        raise ValueError("--bedmap-mask and --min-grounded must be given together")
+    if gate_rank is not None and not bedmap_mask:
+        raise ValueError(
+            "--gate-rank ranks tiles within the granule, so the population ranked must be "
+            "the one it was validated on: grounded ice. Pass --bedmap-mask --min-grounded "
+            "(0.95 matches gate training and the Brunt check).")
+    if gate_rank is not None and max_tiles is not None:
+        raise ValueError("--gate-rank ranks against the whole granule; --max-tiles would "
+                         "rank a prefix of it and flag a different set. Use one or the other.")
+    out_dir = Path(out_dir)
+    paths = _granule_paths(granule_dir)
+
+    with rasterio.open(paths["HH"]) as src:
+        profile = src.profile
+        width, height = src.width, src.height
+        src_transform = src.transform
+
+    positions, stride, area_row0, area_col0, present = select_positions(
+        paths, edge_margin, bedmap_mask, min_grounded, min_valid_frac)
 
     if max_tiles is not None and len(positions) > max_tiles:
         positions = positions[:max_tiles]
@@ -162,20 +288,18 @@ def export_geotiffs(granule_dir, out_dir, max_tiles=None, batch_size=16,
     gate_path = out_dir / "gate_prob.tif"
     unet_path = out_dir / "unet_prob.tif"
     pipe = BiomassCrevassePipeline(gate_method=gate_method, gate_thresh=gate_thresh,
-                                    onnx=onnx, onnx_threads=onnx_threads)
+                                    onnx=onnx, onnx_threads=onnx_threads,
+                                    gate_bundle=gate_bundle)
 
     def _write_window(row, col, h, w_):
-        """The (array slice, output Window) to actually write for a tile read at (row,
-        col) with shape (h, w_) -- the full tile unless --edge-margin trims it to its
-        center (see center_crop's own docstring for the true-boundary exception)."""
-        if not edge_margin:
-            return (slice(0, h), slice(0, w_)), Window(col - col_off, row - row_off, w_, h)
-        (top, left, bottom, right), (out_row, out_col) = center_crop(
-            row, col, h, w_, edge_margin, area_row0, area_col0)
-        return ((slice(top, bottom), slice(left, right)),
-                Window(out_col - col_off, out_row - row_off, right - left, bottom - top))
+        return write_window(row, col, h, w_, edge_margin, area_row0, area_col0, stride,
+                            present, row_off, col_off)
 
     srcs = {p: rasterio.open(paths[p]) for p in POLS}
+    decided = None
+    if gate_rank is not None:
+        decided = gate_first_pass(srcs, positions, width, height, min_valid_frac,
+                                  pipe.gate, gate_method, gate_rank)
     n_scored = n_flagged = n_dropped = 0
     # Stream windowed writes to temporary tiled GeoTIFFs, then convert each to a COG in one
     # gdal_translate pass at the end -- see crevasse.common.cog_io for why writing the COG
@@ -221,7 +345,14 @@ def export_geotiffs(granule_dir, out_dir, max_tiles=None, batch_size=16,
                     padded = np.full((len(tiles), len(POLS), T, T), np.nan, dtype=np.float32)
                     for i, t in enumerate(tiles):
                         padded[i, :, :t.shape[1], :t.shape[2]] = t
-                    out = pipe.run(padded, x_m=np.array(x_m), y_m=np.array(y_m))
+                    if decided is None:
+                        out = pipe.run(padded, x_m=np.array(x_m), y_m=np.array(y_m))
+                    else:
+                        gp = np.array([decided.get(rc, (np.nan, False))[0] for rc in kept_pos],
+                                      np.float32)
+                        gf = np.array([decided.get(rc, (np.nan, False))[1] for rc in kept_pos])
+                        out = pipe.run(padded, x_m=np.array(x_m), y_m=np.array(y_m),
+                                       gate_prob=gp, gate_flag=gf)
                     n_scored += len(kept_pos)
                     n_flagged += int(out.gate_flag.sum())
 
@@ -309,13 +440,26 @@ def main(argv=None):
                         "`python -m crevasse.biomass.bio_unet_onnx export`.")
     p.add_argument("--onnx-threads", type=int, default=None,
                    help="CPU threads for --onnx (default: all cores).")
+    p.add_argument("--gate-bundle", default=None, metavar="BUNDLE.joblib",
+                   help="RF gate bundle to use instead of the shipped one, e.g. the "
+                        "20-feature gate that passed the Brunt check: "
+                        "data/biomass/gate/work/frozen/bio_gate_b2ae.joblib. RF only.")
+    p.add_argument("--gate-rank", type=float, default=None, metavar="FRAC",
+                   help="Flag the top FRAC of the granule's grounded tiles by gate score "
+                        "instead of using --gate-thresh (e.g. 0.5). The gate is scored "
+                        "on every tile first, then the U-Net runs on the flagged ones. "
+                        "Requires --bedmap-mask --min-grounded; not combinable with "
+                        "--max-tiles. Off by default.")
     args = p.parse_args(argv)
+    if args.gate_bundle and args.gate_method != "rf":
+        p.error("--gate-bundle replaces the RF bundle; use it with --gate-method rf")
     export_geotiffs(args.granule, args.out_dir, max_tiles=args.max_tiles,
                      edge_margin=args.edge_margin,
                      batch_size=args.batch_size, gate_method=args.gate_method,
                      gate_thresh=args.gate_thresh, crop_to_scanned=args.crop_to_scanned,
                      bedmap_mask=args.bedmap_mask, min_grounded=args.min_grounded,
-                     onnx=args.onnx, onnx_threads=args.onnx_threads)
+                     onnx=args.onnx, onnx_threads=args.onnx_threads,
+                     gate_bundle=args.gate_bundle, gate_rank=args.gate_rank)
 
 
 if __name__ == "__main__":
