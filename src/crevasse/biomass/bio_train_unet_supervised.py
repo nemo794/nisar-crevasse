@@ -57,13 +57,30 @@ class DiceLoss(nn.Module):
         super().__init__()
         self.smooth = smooth
 
-    def forward(self, pred, target):
+    def forward(self, pred, target, weight=None):
+        """`weight` (same shape as `target`, optional): per-pixel weight. 0 removes a
+        pixel from both the intersection and the sums, so an "unknown" pixel (inside a
+        crevasse field but not outlined, or outside every hand mask) neither rewards nor
+        penalises the prediction. None reproduces the unweighted loss exactly."""
         pred = torch.sigmoid(pred)
-        pred_flat, target_flat = pred.view(-1), target.view(-1)
+        pred_flat, target_flat = pred.reshape(-1), target.reshape(-1)
+        if weight is not None:
+            w = weight.reshape(-1)
+            pred_flat, target_flat = pred_flat * w, target_flat * w
         intersection = (pred_flat * target_flat).sum()
         dice = (2. * intersection + self.smooth) / (
             pred_flat.sum() + target_flat.sum() + self.smooth)
         return 1 - dice
+
+
+def weighted_bce(logits, target, weight=None):
+    """BCE-with-logits, optionally per-pixel weighted and normalised by the total weight,
+    so a batch dominated by weight-0 pixels doesn't shrink the loss toward 0. None
+    reproduces nn.BCEWithLogitsLoss() (mean over pixels) exactly."""
+    if weight is None:
+        return F.binary_cross_entropy_with_logits(logits, target)
+    per = F.binary_cross_entropy_with_logits(logits, target, reduction="none")
+    return (per * weight).sum() / weight.sum().clamp_min(1e-6)
 
 
 class ConsistencyLoss(nn.Module):
@@ -84,7 +101,7 @@ def train_epoch(model, dataloader, optimizer, device, epoch,
                  bce_weight=1.0, dice_weight=1.0, consistency_weight=0.1,
                  noise_weight=0.0):
     model.train()
-    bce_fn, dice_fn, cons_fn = nn.BCEWithLogitsLoss(), DiceLoss(), ConsistencyLoss()
+    dice_fn, cons_fn = DiceLoss(), ConsistencyLoss()
     noise_fn = nn.MSELoss()
     totals = {"loss": 0.0, "bce": 0.0, "dice": 0.0, "consistency": 0.0, "noise": 0.0}
 
@@ -92,10 +109,11 @@ def train_epoch(model, dataloader, optimizer, device, epoch,
     for batch in pbar:
         images = batch["image"].to(device)
         masks = batch["mask"].to(device)
+        weight = batch["weight"].to(device) if "weight" in batch else None
 
         logits, noise_recon = _forward(model, images)
-        bce_loss = bce_fn(logits, masks)
-        dice_loss = dice_fn(logits, masks)
+        bce_loss = weighted_bce(logits, masks, weight)
+        dice_loss = dice_fn(logits, masks, weight)
 
         if noise_recon is not None and noise_weight > 0:
             noise_loss = noise_fn(noise_recon, images)
@@ -142,20 +160,24 @@ def validate(model, dataloader, device, pred_thresh=0.5, target_thresh=0.5):
     bio_eval_shard.py uses, so the checkpoint's own recorded val_iou/'best' selection
     means the same thing bio_eval_shard.py's numbers do)."""
     model.eval()
-    bce_fn, dice_fn = nn.BCEWithLogitsLoss(), DiceLoss()
+    dice_fn = DiceLoss()
     totals = {"loss": 0.0, "bce": 0.0, "dice": 0.0, "iou": 0.0}
 
     for batch in dataloader:
         images = batch["image"].to(device)
         masks = batch["mask"].to(device)
+        weight = batch["weight"].to(device) if "weight" in batch else None
         logits, _ = _forward(model, images)
 
-        bce_loss = bce_fn(logits, masks)
-        dice_loss = dice_fn(logits, masks)
+        bce_loss = weighted_bce(logits, masks, weight)
+        dice_loss = dice_fn(logits, masks, weight)
         loss = bce_loss + dice_loss
 
         preds = (torch.sigmoid(logits) > pred_thresh).float()
         tgt = (masks > target_thresh).float()
+        if weight is not None:  # weight-0 pixels are unknown: out of the IoU too
+            keep = (weight > 0).float()
+            preds, tgt = preds * keep, tgt * keep
         intersection = (preds * tgt).sum()
         union = preds.sum() + tgt.sum() - intersection
         iou = (intersection + 1e-6) / (union + 1e-6)
@@ -247,9 +269,28 @@ def main():
                         help="Buffer around held-out blocks, in tiles (default 16 = "
                              "41 km).")
     parser.add_argument("--split-seed", type=int, default=42)
+    parser.add_argument("--split-file", type=str, default=None,
+                        help="Frozen train/val indices + mu/sd (bio_build_shard_hand.py "
+                             "--write-split). Overrides --block-tiles/--buffer-tiles/"
+                             "--val-frac/--split-seed, so runs on different shards share "
+                             "the same rows and normalisation.")
+    parser.add_argument("--seed", type=int, default=None,
+                        help="seed torch/numpy/random for a repeatable run (seed replicates). "
+                             "Unset keeps the old unseeded behaviour.")
+    parser.add_argument("--no-weights", action="store_true",
+                        help="ignore the shard's per-pixel `weights` (control runs)")
+    parser.add_argument("--select-on-base-val", type=str, default=None, metavar="BASE_SHARD",
+                        help="choose the 'best' checkpoint by UNWEIGHTED Frangi val loss on "
+                             "this base shard's rows, so runs with and without hand labels "
+                             "are selected on the same criterion. Needs --split-file.")
     parser.add_argument("--output-dir", type=str, default="../models/bio_unet")
     parser.add_argument("--num-workers", type=int, default=4)
     args = parser.parse_args()
+    if args.seed is not None:
+        import random
+        random.seed(args.seed)
+        np.random.seed(args.seed)
+        torch.manual_seed(args.seed)
 
     channels = [c.strip() for c in args.channels.split(",") if c.strip()]
     if not channels:
@@ -271,11 +312,23 @@ def main():
     print(f"Epochs: {args.epochs}   Batch size: {args.batch_size}")
     print(f"Consistency weight: {args.consistency_weight}\n")
 
+    if args.select_on_base_val and not args.split_file:
+        parser.error("--select-on-base-val needs --split-file (same rows in both shards)")
     train_loader, val_loader, mu, sd, cidx, is_soft = create_shard_dataloaders(
         args.shard, channels=channels, batch_size=args.batch_size,
         val_frac=args.val_frac, block_tiles=args.block_tiles,
         buffer_tiles=args.buffer_tiles, seed=args.split_seed,
-        num_workers=args.num_workers)
+        num_workers=args.num_workers, split_path=args.split_file,
+        use_weights=not args.no_weights)
+    if args.select_on_base_val:
+        # the selection criterion: unweighted Frangi loss on the BASE shard's val rows, the
+        # same for every run whatever its own training targets/weights are
+        _, sel_loader, _, _, _, _ = create_shard_dataloaders(
+            args.select_on_base_val, channels=channels, batch_size=args.batch_size,
+            num_workers=args.num_workers, mu=mu, sd=sd, split_path=args.split_file,
+            use_weights=False)
+    else:
+        sel_loader = None
 
     target_thresh = args.target_thresh
     if target_thresh is None:
@@ -343,6 +396,13 @@ def main():
         val_metrics = validate(model, val_loader, device,
                                 pred_thresh=args.pred_thresh,
                                 target_thresh=target_thresh)
+        if sel_loader is not None:
+            own = val_metrics
+            val_metrics = validate(model, sel_loader, device, pred_thresh=args.pred_thresh,
+                                   target_thresh=target_thresh)
+            for k, v in own.items():
+                writer.add_scalar(f"val_own/{k}", v, epoch)
+            print(f"  (own-shard val loss {own['loss']:.4f}; selecting on base-shard val)")
 
         for k, v in train_metrics.items():
             writer.add_scalar(f"train/{k}", v, epoch)

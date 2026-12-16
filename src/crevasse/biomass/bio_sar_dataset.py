@@ -133,7 +133,8 @@ class ShardMultiPolDataset(Dataset):
     normalization, then shipped in the checkpoint for inference.
     """
 
-    def __init__(self, images, targets, positions, channel_idx, mu, sd, transform=None):
+    def __init__(self, images, targets, positions, channel_idx, mu, sd, transform=None,
+                 weights=None):
         self.images = images
         self.targets = targets
         self.positions = positions
@@ -141,6 +142,9 @@ class ShardMultiPolDataset(Dataset):
         self.mu = mu
         self.sd = sd
         self.transform = transform
+        # optional (N, H, W) per-pixel loss weight (shards with a `weights` array, see
+        # bio_build_shard_hand.py); None keeps the old item dict, with no "weight" key
+        self.weights = weights
 
     def __len__(self):
         return len(self.images)
@@ -149,19 +153,36 @@ class ShardMultiPolDataset(Dataset):
         stack = np.asarray(self.images[idx])[self.channel_idx]
         stack = normalize_stack(stack, self.mu, self.sd)          # (C, H, W)
         mask = np.asarray(self.targets[idx], dtype=np.float32)    # (H, W)
+        weight = (None if self.weights is None
+                  else np.asarray(self.weights[idx], dtype=np.float32))
 
         if self.transform:
             hwc = np.transpose(stack, (1, 2, 0))
-            transformed = self.transform(image=hwc, mask=mask)
-            image, mask = transformed["image"], transformed["mask"]
+            if weight is None:
+                transformed = self.transform(image=hwc, mask=mask)
+                image, mask = transformed["image"], transformed["mask"]
+            else:
+                # `masks=` keeps target and weight on the same geometric draw; border_mode=0
+                # pads both with 0, so rotated-in corners carry weight 0 (unknown)
+                transformed = self.transform(image=hwc, masks=[mask, weight])
+                image = transformed["image"]
+                mask, weight = (torch.as_tensor(np.asarray(m), dtype=torch.float32)
+                                for m in transformed["masks"])
             if mask.ndim == 2:
                 mask = mask.unsqueeze(0)
+            if weight is not None and weight.ndim == 2:
+                weight = weight.unsqueeze(0)
         else:
             image = torch.from_numpy(stack)
             mask = torch.from_numpy(mask).unsqueeze(0)
+            if weight is not None:
+                weight = torch.from_numpy(weight).unsqueeze(0)
 
         row, col = self.positions[idx]
-        return {"image": image, "mask": mask, "position": (int(row), int(col))}
+        item = {"image": image, "mask": mask, "position": (int(row), int(col))}
+        if weight is not None:
+            item["weight"] = weight
+        return item
 
 
 def load_shard(shard_path):
@@ -177,6 +198,7 @@ def load_shard(shard_path):
         x_m=z["x_m"], y_m=z["y_m"], coverage=z["coverage"], aoi_pos=z["aoi_pos"],
         granule=z["granule"], pols=[str(p) for p in z["pols"]],
         tile_size=int(z["tile_size"]), is_soft=is_soft,
+        weights=z["weights"] if "weights" in z.files else None,
     )
 
 
@@ -188,9 +210,33 @@ def channel_indices(pols, channels):
     return [pols.index(c) for c in channels]
 
 
+def load_split(split_path, x_m, y_m):
+    """Frozen (train_idx, val_idx, mu, sd) from a split file written by
+    `bio_build_shard_hand.py --write-split`. Rows are matched by (x_m, y_m, granule order)
+    through the stored coordinates, and the file is refused if any stored row is missing,
+    so two shards (base and hand-labelled) train and validate on exactly the same rows."""
+    s = np.load(split_path, allow_pickle=True)
+    # the split may cover more rows than this shard (frozen on base + appended rows, loaded
+    # on the base alone): the shared prefix must match exactly, extra indices are dropped
+    n = min(len(s["x_m"]), len(x_m))
+    for k, arr in (("x_m", x_m), ("y_m", y_m)):
+        if not np.array_equal(np.asarray(arr)[:n], s[k][:n]):
+            raise ValueError(f"{split_path}: shard's first {n} rows don't match the split's "
+                             f"{k} -- this split was frozen on a different base shard")
+    if len(x_m) > len(s["x_m"]):
+        raise ValueError(f"{split_path} covers {len(s['x_m'])} rows; this shard has "
+                         f"{len(x_m)} -- refreeze it with --extend-with this shard")
+    tr = s["train_idx"].astype(np.int64); va = s["val_idx"].astype(np.int64)
+    tr, va = tr[tr < n], va[va < n]
+    print(f"Split: FROZEN from {split_path} -> train {len(tr)}, val {len(va)} "
+          f"(holdout and buffer rows excluded from both)")
+    return tr, va, float(s["mu"]), float(s["sd"])
+
+
 def create_shard_dataloaders(shard_path, channels=None, batch_size=8, val_frac=0.2,
                               block_tiles=BLOCK_TILES, buffer_tiles=BUFFER_TILES,
-                              seed=42, num_workers=4, mu=None, sd=None):
+                              seed=42, num_workers=4, mu=None, sd=None, split_path=None,
+                              use_weights=True):
     """Train/val loaders from a shard built by bio_build_shard.py or
     bio_build_shard_frangi.py.
 
@@ -206,19 +252,34 @@ def create_shard_dataloaders(shard_path, channels=None, batch_size=8, val_frac=0
     cidx = channel_indices(d["pols"], channels)
     print(f"Shard {shard_path}: {len(d['images'])} tiles, channels {channels}")
 
-    train_idx, val_idx = buffered_split(d["x_m"], d["y_m"], val_frac, block_tiles,
-                                        buffer_tiles, d["tile_size"], seed=seed)
+    if split_path is not None:
+        # frozen split + normalisation: identical rows and mu/sd across runs on different
+        # shards, and hold-out rows never reach train or val
+        train_idx, val_idx, fmu, fsd = load_split(split_path, d["x_m"], d["y_m"])
+        if mu is None or sd is None:
+            mu, sd = fmu, fsd
+    else:
+        train_idx, val_idx = buffered_split(d["x_m"], d["y_m"], val_frac, block_tiles,
+                                            buffer_tiles, d["tile_size"], seed=seed)
 
     if mu is None or sd is None:
         mu, sd = fit_normalization(d["images"], train_idx, cidx)
     print(f"Normalization: mu={mu:.3f} sd={sd:.3f} (dB, fit on train split only)")
 
+    wts = d["weights"]
+    if wts is not None and not use_weights:
+        print("Per-pixel loss weights: present in shard but OFF (use_weights=False)")
+        wts = None
+    elif wts is not None:
+        print("Per-pixel loss weights: ON (shard carries `weights`)")
     train_ds = ShardMultiPolDataset(
         d["images"][train_idx], d["targets"][train_idx], d["positions"][train_idx],
-        cidx, mu, sd, transform=get_train_transforms())
+        cidx, mu, sd, transform=get_train_transforms(),
+        weights=None if wts is None else wts[train_idx])
     val_ds = ShardMultiPolDataset(
         d["images"][val_idx], d["targets"][val_idx], d["positions"][val_idx],
-        cidx, mu, sd, transform=get_val_transforms())
+        cidx, mu, sd, transform=get_val_transforms(),
+        weights=None if wts is None else wts[val_idx])
 
     pin = torch.cuda.is_available()
     train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True,
