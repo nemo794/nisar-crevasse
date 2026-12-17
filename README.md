@@ -139,24 +139,43 @@ crevasse-export-geotiff biomass \
     --granule /path/to/BIO_S1_SCS__..._DU3PLT \
     --out-dir data/export_biomass --edge-margin 64 \
     --bedmap-mask --min-grounded 0.95 \
-    --gate-bundle data/biomass/gate/work/frozen/bio_gate_b2ae.joblib \
     --gate-rank 0.5                                   # off-track granules: see below
 ```
 
-**BIOMASS on other tracks.** The shipped gate's score scale shifts with track. At the default
-`--gate-thresh 0.65` it flags 0% of grounded Brunt and Larsen tiles, so the U-Net never runs
-there. `--gate-rank 0.5` instead flags the top half of the granule's grounded tiles. It
-scores the gate on every tile first, then runs the U-Net on the flagged ones. It requires
-`--bedmap-mask --min-grounded` and is not combinable with `--max-tiles`.
+**BIOMASS on other tracks.** The shipped gate's score scale shifts with the satellite
+track. At the default `--gate-thresh 0.65` it flags 0% of grounded Brunt and Larsen tiles, so
+the U-Net never runs there. **`--gate-rank 0.5` is the fix**: it flags the top half of the
+granule's grounded tiles by gate score instead. The gate's scores are squeezed into a narrow
+band off-track but still rank crevassed tiles above the rest. The gate is scored on every
+tile first, then the U-Net runs on the flagged ones. It requires `--bedmap-mask
+--min-grounded` and is not combinable with `--max-tiles`.
 
-`--gate-bundle` selects the 20-feature gate, which drops the texture features that break
-off-track. At `--gate-rank 0.5` it passed a pre-registered, one-time check on Brunt:
-47/60 crevassed grounded tiles, both crevasse fields at ≥ 0.74 recall. See
-`data/biomass/gate/reports/brunt_gate_check_plan.md`.
+`--gate-bundle PATH` swaps in a different RF bundle. An optional 20-feature gate drops the 18
+texture features measured along fixed image diagonals. Those follow the radar's streak
+direction, which changes with track (rotating held-out tiles 90° drops the shipped gate from
+49% to 3% passed at 0.65; the 20-feature gate is unchanged). Build it with:
+
+```bash
+python -m crevasse.biomass.bio_train_gate --feature-set radiometry20 --out <bundle>.joblib
+```
+
+Which gate to use with `--gate-rank` is **not settled**. On a one-time, pre-registered check
+on Brunt (190 grounded tiles, 60 crevassed), at `--gate-rank 0.5`:
+
+| Gate | Crevassed tiles flagged |
+|---|---|
+| shipped, `--gate-thresh 0.65` | 0 / 60 |
+| shipped, `--gate-rank 0.5` | 54 / 60 |
+| 20-feature, `--gate-rank 0.5` | 47 / 60 |
+
+On Larsen the shipped gate also flagged more (3 of 4 crevassed tiles vs 1 of 4). That is too few
+tiles to separate them. So the rank cutoff does most of the work. The 20-feature gate is
+insensitive to streak direction, but hasn't been shown to rank better off-track.
 
 Both flags are off by default, so existing commands are unchanged. Neither has been tested
-for false alarms (Brunt has 2 crevasse-free grounded tiles), and the bundle lives under
-`data/`, not `models/`, while it is provisional.
+for false alarms: Brunt has only 2 crevasse-free grounded tiles, and Larsen has no whole-tile
+negatives outside its checked area. A rank cutoff also always passes half a granule, even
+one with no crevasses.
 
 Equivalent to calling `python src/crevasse/nisar/export_geotiff.py ...` /
 `python src/crevasse/biomass/export_geotiff.py ...` directly — the console script is a
